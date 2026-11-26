@@ -216,7 +216,7 @@ class CandidateDeliveryWorker:
             except Exception:
                 logging.exception('Ошибка персональной доставки')
             try:
-                await asyncio.wait_for(shutdown.wait(), timeout=1)
+                await asyncio.wait_for(shutdown.wait(), timeout=5)
             except asyncio.TimeoutError:
                 pass
 

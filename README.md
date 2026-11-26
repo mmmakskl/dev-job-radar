@@ -56,6 +56,12 @@ In Premium search results, choosing “Добавить канал в источ
 
 The Mini App and bot use the same profile and registry. In the Mini App, temporary feed filters narrow the active profile's matches without changing its settings or notifications; persistent filters are edited in the profile. Missing source text is shown as unavailable; the application does not invent a description.
 
+The delivery worker checks for new matches every five seconds when automatic delivery is enabled.
+
+The Candidate Bot checks daily for registry analyses older than 60 days and prunes at most 100 eligible vacancies per pass. It defers while search work is active, protects saved vacancies and uncertain deliveries, and creates a private SQLite backup at `data/backups/registry-retention-latest.sqlite3` before changing data. Source identities and delivery history remain available. SQLite does not automatically return freed space to the filesystem.
+
+Operators can inspect a batch with `PYTHONPATH=src python scripts/prune_registry.py --candidate-db PATH`. The command defaults to a dry run. For manual application, stop all writers and search workers, then add `--apply --workers-stopped --backup NEW_PATH`.
+
 ## Configuration
 
 [`.env.example`](.env.example) lists the available environment variables and their defaults. The most important groups are:

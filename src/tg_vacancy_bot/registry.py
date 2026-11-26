@@ -506,6 +506,9 @@ class VacancyRegistry:
                 profile.version,
                 MATCHER_VERSION,
             ]
+            if current_contract:
+                missing_query += ' AND a.prompt_version IN (?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
+                missing_parameters.extend((PROMPT_VERSION, PREVIOUS_PROMPT_VERSION, ''))
             if vacancy_ids is not None:
                 marks = ','.join('?' for _ in vacancy_ids)
                 missing_query += f' AND v.vacancy_id IN ({marks})'

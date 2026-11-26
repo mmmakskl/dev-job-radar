@@ -794,3 +794,23 @@ def test_filtered_feed_delivery_and_full_source_round_trip(tmp_path):
         'filtered_2',
         'filtered_3',
     }
+
+
+def test_delivery_poll_interval_and_shutdown(monkeypatch):
+    async def scenario():
+        shutdown = asyncio.Event()
+        worker = CandidateDeliveryWorker(None, None, None, allowed_user_ids=set())
+        worker.tick = AsyncMock()
+        delays = []
+
+        async def wait_for(event_wait, timeout):
+            event_wait.close()
+            delays.append(timeout)
+            shutdown.set()
+
+        monkeypatch.setattr(asyncio, 'wait_for', wait_for)
+        await worker.run(shutdown)
+        worker.tick.assert_awaited_once()
+        assert delays == [5]
+
+    asyncio.run(scenario())

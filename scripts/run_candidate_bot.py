@@ -16,6 +16,7 @@ from tg_vacancy_bot.telegram.bot_api import TelegramBotApi
 from tg_vacancy_bot.telegram.candidate_bot import CandidateBot
 from tg_vacancy_bot.telegram.candidate_store import CandidateStore
 from tg_vacancy_bot.registry import VacancyRegistry
+from tg_vacancy_bot.registry_retention import run_retention_cycle
 from tg_vacancy_bot.telegram.candidate_delivery_worker import (
     CandidateDeliveryWorker,
     PersonalDeliveryStore,
@@ -23,7 +24,10 @@ from tg_vacancy_bot.telegram.candidate_delivery_worker import (
 from tg_vacancy_bot.telegram.candidate_search import CandidateSearch
 from tg_vacancy_bot.search.store import SearchStore
 from tg_vacancy_bot.search.settings import search_database_path
-from tg_vacancy_bot.premium_search.settings import enabled as premium_enabled
+from tg_vacancy_bot.premium_search.settings import (
+    database_path as premium_database_path,
+    enabled as premium_enabled,
+)
 
 configure_logging(
     log_format='%(asctime)s [%(levelname)s] %(message)s',
@@ -63,6 +67,34 @@ async def publish_heartbeat(path: Path, shutdown_event: asyncio.Event) -> None:
             await asyncio.wait_for(shutdown_event.wait(), timeout=15)
         except asyncio.TimeoutError:
             continue
+
+
+async def run_retention(shutdown_event: asyncio.Event) -> None:
+    """Run one bounded maintenance batch daily after the startup period."""
+    delay = 1800
+    while not shutdown_event.is_set():
+        try:
+            await asyncio.wait_for(shutdown_event.wait(), timeout=delay)
+            break
+        except asyncio.TimeoutError:
+            pass
+        try:
+            premium_path = premium_database_path(config.DATA_DIR)
+            result = await asyncio.to_thread(
+                run_retention_cycle,
+                config.CANDIDATE_BOT_DB_PATH,
+                search_database_path(config.DATA_DIR),
+                (
+                    premium_path
+                    if premium_enabled() or Path(premium_path).exists()
+                    else None
+                ),
+                str(Path(config.DATA_DIR) / 'backups'),
+            )
+            logging.info('Registry retention: %s', result)
+        except Exception:
+            logging.exception('Registry retention failed; retrying later')
+        delay = 86400
 
 
 async def main() -> None:
@@ -109,6 +141,9 @@ async def main() -> None:
         publish_heartbeat(heartbeat_path, shutdown_event),
         name='candidate-bot-heartbeat',
     )
+    retention_task = asyncio.create_task(
+        run_retention(shutdown_event), name='registry-retention'
+    )
     shutdown_task = asyncio.create_task(
         shutdown_event.wait(), name='candidate-bot-shutdown'
     )
@@ -121,10 +156,16 @@ async def main() -> None:
     finally:
         task.cancel()
         heartbeat_task.cancel()
+        retention_task.cancel()
         delivery_task.cancel()
         shutdown_task.cancel()
         await asyncio.gather(
-            task, heartbeat_task, delivery_task, shutdown_task, return_exceptions=True
+            task,
+            heartbeat_task,
+            retention_task,
+            delivery_task,
+            shutdown_task,
+            return_exceptions=True,
         )
         write_heartbeat(heartbeat_path, 'stopped')
 

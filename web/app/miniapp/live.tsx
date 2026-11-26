@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import catalog from '../../../src/tg_vacancy_bot/data/it_roles.v1.json';
 import OrbitMark from './orbit-mark';
+import { startVisiblePoll } from '../../lib/visible-poll';
 import {
   CandidateApi,
   type CandidateMe,
@@ -209,6 +210,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     setRuns(data.items);
     setRun(current => current ? data.items.find(item => item.id === current.id) ?? current : data.items[0] ?? null);
   }, [api]);
+  const hasActiveRun = runs.some(item => ['queued', 'running'].includes(item.status));
 
   useEffect(() => {
     let cancelled = false;
@@ -235,14 +237,12 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     if (!run?.id) return;
     void api.results(run.id).then(data => setResults(data.items)).catch(report);
     if (!['queued', 'running'].includes(run.status)) return;
-    const interval = window.setInterval(() => { void refreshRun(run.id).catch(report); }, 5000);
-    return () => window.clearInterval(interval);
+    return startVisiblePoll(() => refreshRun(run.id).catch(report), 10000);
   }, [api, run?.id, run?.status, refreshRun]);
   useEffect(() => {
-    if (!runs.some(item => ['queued', 'running'].includes(item.status))) return;
-    const interval = window.setInterval(() => { void refreshRuns().catch(report); }, 5000);
-    return () => window.clearInterval(interval);
-  }, [runs, refreshRuns]);
+    if (!hasActiveRun) return;
+    return startVisiblePoll(() => refreshRuns().catch(report), 15000);
+  }, [hasActiveRun, refreshRuns]);
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(''), 3000); return () => window.clearTimeout(timer); }, [toast]);
   useEffect(() => {
     if (me?.profiles.length === 0 && !editor) {
@@ -360,7 +360,6 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const filteredFeed = feed.filter(item => `${item.title} ${item.company} ${item.tags.join(' ')}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')));
   const statusText = run?.status === 'queued' ? 'В очереди' : run?.status === 'running' ? premiumPhases[run.phase ?? ''] ?? 'Идёт поиск' : run?.status === 'completed' ? 'Поиск завершён' : run?.status === 'cancelled' ? 'Поиск отменён' : run?.status === 'completed_with_errors' ? 'Завершён с ошибками' : run?.status === 'failed' ? 'Ошибка поиска' : 'Поиск не запущен';
   const isRunActive = !!run && ['queued', 'running'].includes(run.status);
-  const hasActiveRun = runs.some(item => ['queued', 'running'].includes(item.status));
   const runStatusTone = run?.status === 'completed' ? 'success' : run?.status === 'completed_with_errors' || run?.status === 'failed' ? 'error' : run?.status === 'cancelled' ? 'muted' : 'active';
   const runMetrics = run?.metrics ?? {};
   const runDate = (value?: string) => value && !Number.isNaN(new Date(value).getTime()) ? new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Время неизвестно';
