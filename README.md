@@ -56,7 +56,7 @@ In Premium search results, choosing “Добавить канал в источ
 
 The Mini App and bot use the same profile and registry. In the Mini App, temporary feed filters narrow the active profile's matches without changing its settings or notifications; persistent filters are edited in the profile. Missing source text is shown as unavailable; the application does not invent a description.
 
-The delivery worker checks for new matches every five seconds when automatic delivery is enabled.
+The delivery worker checks for new matches every five seconds for active profiles using automatic delivery. Manual profiles do not trigger delivery scans.
 
 When the application's daily Mistral limit is exhausted, Premium search stops with a partial result and reports that the limit resets at 00:00 UTC.
 

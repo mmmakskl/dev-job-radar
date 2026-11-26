@@ -191,6 +191,31 @@ def test_delivery_uses_only_the_selected_active_profile(tmp_path):
     assert store.get_active_profile(1).profile_id == immediate.profile_id
 
 
+def test_manual_profile_skips_delivery_matching_until_automatic(tmp_path, monkeypatch):
+    store, registry, profile, decision = setup(tmp_path, 'manual')
+    ingest(registry, decision)
+    api = FakeBotApi()
+    runner = worker(api, registry)
+    original = registry.list_personal_matches
+    calls = []
+
+    def count_matches(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(registry, 'list_personal_matches', count_matches)
+    asyncio.run(runner.tick(NOW + timedelta(hours=2)))
+    assert calls == []
+    assert api.messages == []
+    store.update_profile(
+        1, profile.profile_id, preferences={'delivery_mode': 'immediate'}
+    )
+    asyncio.run(runner.tick(NOW + timedelta(hours=2)))
+    assert calls
+    assert len(api.messages) == 1
+    assert states(runner.store) == {'jobs_1': 'sent'}
+
+
 def test_profile_creation_activation_personal_and_older_feed_navigation(tmp_path):
     store = CandidateStore(str(tmp_path / 'candidate.sqlite3'))
     registry = VacancyRegistry(store.path)

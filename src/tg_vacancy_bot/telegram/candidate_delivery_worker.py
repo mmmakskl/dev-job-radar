@@ -225,6 +225,14 @@ class CandidateDeliveryWorker:
             return
         now = now or datetime.now(timezone.utc)
         for user_id in sorted(self.allowed_user_ids):
+            active = await asyncio.to_thread(
+                self.registry.candidates.get_active_profile, user_id
+            )
+            if active is None or active.preferences.get('delivery_mode') not in {
+                'immediate',
+                'hourly',
+            }:
+                continue
             matches = await asyncio.to_thread(
                 self.registry.list_personal_matches,
                 user_id,
