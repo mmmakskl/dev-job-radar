@@ -279,9 +279,10 @@ class PremiumSearchService:
     def _error(self, component: str) -> None:
         self.telemetry.record_error('premium_search', 'Premium: ' + component)
 
-    def _recovered(self, component: str) -> None:
+    def _recovered(self, *components: str) -> None:
+        summaries = {'Premium: ' + component for component in components}
         for error in self.telemetry.attention_errors(days=90):
-            if error['summary'] == 'Premium: ' + component:
+            if error['summary'] in summaries:
                 self.telemetry.resolve_error(error['id'])
 
     async def _telegram(self, run_id: str, request: Any) -> Any:
@@ -683,9 +684,11 @@ class PremiumSearchService:
                 )
                 # Also validate injected analyzers and persisted shape consistently.
                 decision = parse_premium_analysis(json.loads(candidate.as_json()))
-                self._recovered('mistral_unavailable')
-                self._recovered('mistral_schema_failure')
-                self._recovered('mistral_quota_exhausted')
+                self._recovered(
+                    'mistral_unavailable',
+                    'mistral_schema_failure',
+                    'mistral_quota_exhausted',
+                )
                 break
             except (
                 APIConnectionError,
