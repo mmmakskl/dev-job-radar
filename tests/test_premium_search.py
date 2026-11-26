@@ -616,6 +616,44 @@ def test_daily_llm_quota_keeps_already_accepted_results(tmp_path):
     assert store.list_results(run['search_run_id'], status='pending')['total'] == 1
 
 
+def test_catalog_daily_limit_stops_collection(tmp_path, monkeypatch):
+    from tg_vacancy_bot.llm.universal import AnalysisUnavailable
+
+    monkeypatch.setenv('PREMIUM_GLOBAL_SEARCH_ENABLED', 'true')
+    monkeypatch.setenv('CANDIDATE_CATALOG_SEARCH_ENABLED', 'true')
+    monkeypatch.setenv('CANDIDATE_BOT_ALLOWED_USER_IDS', '1')
+    svc, store, _, client, _, _ = setup(
+        tmp_path, [message(text='#вакансия Ищем системного аналитика')]
+    )
+    svc._analyze = AsyncMock(side_effect=AnalysisUnavailable('daily_limit'))
+    profile = {
+        'profile_id': 'p1',
+        'telegram_user_id': 1,
+        'is_active': True,
+        'role_id': 'systems_analyst',
+        'preferences': {},
+    }
+    run = store.create_run(
+        query='системный аналитик',
+        track='catalog',
+        owner='candidate:1',
+        profile_snapshot=profile,
+    )
+    asyncio.run(svc.tick())
+    assert svc._analyze.await_count == 1
+    assert store.get_run(run['search_run_id'])['error_reason'] == 'llm_quota_exhausted'
+    assert (
+        len(
+            [
+                call
+                for call in client.calls
+                if isinstance(call, functions.channels.SearchPostsRequest)
+            ]
+        )
+        == 1
+    )
+
+
 def test_schema_failure_not_retried(tmp_path):
     svc, store, _, _, analyzer, _ = setup(
         tmp_path,
