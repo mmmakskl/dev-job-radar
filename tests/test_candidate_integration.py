@@ -216,6 +216,107 @@ def test_manual_profile_skips_delivery_matching_until_automatic(tmp_path, monkey
     assert states(runner.store) == {'jobs_1': 'sent'}
 
 
+def test_hourly_delivery_skips_unchanged_scans_but_checks_new_data_and_hour(
+    tmp_path, monkeypatch
+):
+    _, registry, _, decision = setup(tmp_path, 'hourly')
+    api = FakeBotApi()
+    runner = worker(api, registry)
+    calls = []
+    original = registry.list_personal_matches
+
+    def count_matches(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(registry, 'list_personal_matches', count_matches)
+    asyncio.run(runner.tick(NOW))
+    asyncio.run(runner.tick(NOW + timedelta(minutes=10)))
+    assert len(calls) == 1
+    ingest(registry, decision)
+    asyncio.run(runner.tick(NOW + timedelta(minutes=15)))
+    assert len(api.messages) == 1
+    assert len(calls) > 1
+    calls.clear()
+    asyncio.run(runner.tick(NOW + timedelta(hours=1)))
+    assert calls
+
+
+def test_hourly_delivery_rechecks_changed_profile(tmp_path, monkeypatch):
+    store, registry, profile, _ = setup(tmp_path, 'hourly')
+    runner = worker(FakeBotApi(), registry)
+    calls = []
+    original = registry.list_personal_matches
+
+    def count_matches(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(registry, 'list_personal_matches', count_matches)
+    asyncio.run(runner.tick(NOW))
+    asyncio.run(runner.tick(NOW + timedelta(minutes=5)))
+    assert len(calls) == 1
+    store.update_profile(1, profile.profile_id, name='Updated')
+    asyncio.run(runner.tick(NOW + timedelta(minutes=10)))
+    assert len(calls) == 2
+
+
+def test_hourly_delivery_rechecks_expired_reservations(tmp_path):
+    _, registry, _, decision = setup(tmp_path, 'hourly')
+    ingest(registry, decision)
+    api = FakeBotApi()
+    runner = worker(api, registry)
+    with runner.store.connect() as connection:
+        connection.execute(
+            "INSERT INTO candidate_personal_deliveries VALUES (1,'jobs_1','reserved','token',?,NULL)",
+            (NOW.isoformat(),),
+        )
+    asyncio.run(runner.tick(NOW))
+    assert not api.messages
+    asyncio.run(runner.tick(NOW + timedelta(minutes=6)))
+    asyncio.run(runner.tick(NOW + timedelta(minutes=6, seconds=5)))
+    assert len(api.messages) == 1
+
+
+def test_hourly_delivery_continues_if_revision_check_fails(tmp_path, monkeypatch):
+    import sqlite3
+
+    _, registry, _, decision = setup(tmp_path, 'hourly')
+    ingest(registry, decision)
+    api = FakeBotApi()
+    runner = worker(api, registry)
+    monkeypatch.setattr(
+        runner,
+        '_database_revision',
+        lambda: (_ for _ in ()).throw(sqlite3.OperationalError('unavailable')),
+    )
+    asyncio.run(runner.tick(NOW))
+    assert len(api.messages) == 1
+
+
+def test_hourly_cache_uses_profile_timezone_boundary(tmp_path, monkeypatch):
+    store, registry, profile, _ = setup(tmp_path, 'hourly')
+    store.update_profile(
+        1,
+        profile.profile_id,
+        preferences={'delivery_mode': 'hourly', 'timezone': 'Asia/Kolkata'},
+    )
+    runner = worker(FakeBotApi(), registry)
+    original = registry.list_personal_matches
+    calls = []
+
+    def count_matches(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(registry, 'list_personal_matches', count_matches)
+    asyncio.run(runner.tick(NOW - timedelta(minutes=10)))
+    asyncio.run(runner.tick(NOW - timedelta(minutes=5)))
+    assert len(calls) == 1
+    asyncio.run(runner.tick(NOW + timedelta(minutes=1)))
+    assert len(calls) == 2
+
+
 def test_profile_creation_activation_personal_and_older_feed_navigation(tmp_path):
     store = CandidateStore(str(tmp_path / 'candidate.sqlite3'))
     registry = VacancyRegistry(store.path)

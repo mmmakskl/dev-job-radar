@@ -9,6 +9,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
+from zoneinfo import ZoneInfo
 
 from tg_vacancy_bot.telegram.bot_api import BotApiRejected
 from tg_vacancy_bot.telegram.candidate_card_formatter import (
@@ -101,6 +103,16 @@ class PersonalDeliveryStore:
                     if row['alias_vacancy_id'] in excluded:
                         excluded.add(row['canonical_vacancy_id'])
             return {delivery_key(user_id, vacancy_id) for vacancy_id in excluded}
+
+    def has_reservations(self, user_id: int) -> bool:
+        with self.connect() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM candidate_personal_deliveries WHERE telegram_user_id=? AND state='reserved' LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+                is not None
+            )
 
     @staticmethod
     def _has_aliases(connection) -> bool:
@@ -208,17 +220,43 @@ class CandidateDeliveryWorker:
         self.api, self.registry, self.store = api, registry, store
         self.allowed_user_ids, self.enabled = allowed_user_ids, enabled
         self.hold_path = hold_path
+        self._revision_connection = None
+        self._revision_lock = Lock()
+        self._hourly_scans = {}
+
+    def _database_revision(self) -> int:
+        with self._revision_lock:
+            if self._revision_connection is None:
+                self._revision_connection = sqlite3.connect(
+                    Path(self.registry.path).resolve().as_uri() + '?mode=ro',
+                    uri=True,
+                    check_same_thread=False,
+                    timeout=10,
+                )
+            return int(
+                self._revision_connection.execute('PRAGMA data_version').fetchone()[0]
+            )
+
+    def _close_revision(self) -> None:
+        with self._revision_lock:
+            if self._revision_connection is not None:
+                self._revision_connection.close()
+                self._revision_connection = None
+            self._hourly_scans.clear()
 
     async def run(self, shutdown: asyncio.Event) -> None:
-        while not shutdown.is_set():
-            try:
-                await self.tick()
-            except Exception:
-                logging.exception('Ошибка персональной доставки')
-            try:
-                await asyncio.wait_for(shutdown.wait(), timeout=5)
-            except asyncio.TimeoutError:
-                pass
+        try:
+            while not shutdown.is_set():
+                try:
+                    await self.tick()
+                except Exception:
+                    logging.exception('Ошибка персональной доставки')
+                try:
+                    await asyncio.wait_for(shutdown.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            await asyncio.to_thread(self._close_revision)
 
     async def tick(self, now: datetime | None = None) -> None:
         if not self.enabled or (self.hold_path and Path(self.hold_path).exists()):
@@ -233,6 +271,28 @@ class CandidateDeliveryWorker:
                 'hourly',
             }:
                 continue
+            hourly_key = None
+            if active.preferences.get('delivery_mode') == 'hourly':
+                local_now = now.astimezone(
+                    ZoneInfo(active.preferences.get('timezone', 'Europe/Moscow'))
+                )
+                window_end = local_now.replace(
+                    minute=0, second=0, microsecond=0
+                ).astimezone(timezone.utc)
+                try:
+                    revision = await asyncio.to_thread(self._database_revision)
+                except sqlite3.Error:
+                    await asyncio.to_thread(self._close_revision)
+                    self._hourly_scans.pop(user_id, None)
+                else:
+                    hourly_key = (
+                        active.profile_id,
+                        active.version,
+                        window_end,
+                        revision,
+                    )
+                    if self._hourly_scans.get(user_id) == hourly_key:
+                        continue
             matches = await asyncio.to_thread(
                 self.registry.list_personal_matches,
                 user_id,
@@ -336,6 +396,10 @@ class CandidateDeliveryWorker:
                                     ),
                                     message_id=message_id,
                                 )
+            if hourly_key is not None and not await asyncio.to_thread(
+                self.store.has_reservations, user_id
+            ):
+                self._hourly_scans[user_id] = hourly_key
 
     async def deliver_history(self, now: datetime | None = None) -> dict[str, int]:
         """Send unsent confirmed matches as durable digest pages during a hold."""
