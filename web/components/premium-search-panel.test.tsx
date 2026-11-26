@@ -11,6 +11,11 @@ beforeEach(()=>{vi.resetAllMocks();vi.mocked(premiumApi.runs).mockResolvedValue(
 afterEach(()=>{cleanup();vi.useRealTimers();});
 
 describe('Premium search',()=>{
+  it('explains the daily analysis limit on a partial search',async()=>{
+    vi.mocked(premiumApi.run).mockResolvedValue({...run,status:'completed_with_errors',error_reason:'llm_quota_exhausted'});
+    render(<PremiumSearchPanel capabilities={capabilities}/>);
+    expect(await screen.findByText('Дневной лимит анализа исчерпан; он обновится в 00:00 UTC.')).toBeInTheDocument();
+  });
   it('shows profile coverage without an application weekly quota',async()=>{
     render(<PremiumSearchPanel capabilities={capabilities}/>);
     expect(await screen.findByText('Без недельной квоты приложения')).toBeInTheDocument();

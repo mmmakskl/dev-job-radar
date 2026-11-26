@@ -28,6 +28,7 @@ from tg_vacancy_bot.premium_search.analyzer import (
 from tg_vacancy_bot.premium_search.store import PremiumSearchStore, now
 from tg_vacancy_bot.telegram.links import build_vacancy_id
 from tg_vacancy_bot.storage.vacancy_groups import VacancyGroupStore
+from tg_vacancy_bot.llm.universal import AnalysisUnavailable
 
 _USERNAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{3,31}\Z')
 CATALOG_MAX_MESSAGES = 10_000
@@ -44,6 +45,10 @@ class RunCancelled(Exception):
 
 
 class QuotaExhausted(Exception):
+    pass
+
+
+class LLMQuotaExhausted(Exception):
     pass
 
 
@@ -387,6 +392,15 @@ class PremiumSearchService:
                 error_reason='free_quota_exhausted',
                 finished_at=now(),
             )
+        except LLMQuotaExhausted:
+            self._error('mistral_quota_exhausted')
+            self.store.update_run(
+                run_id,
+                status='completed_with_errors',
+                phase='finished',
+                error_reason='llm_quota_exhausted',
+                finished_at=now(),
+            )
         except errors.FloodWaitError as error:
             self._error('telegram_flood_wait')
             if self.store.get_run(run_id)['cancel_requested']:
@@ -671,6 +685,7 @@ class PremiumSearchService:
                 decision = parse_premium_analysis(json.loads(candidate.as_json()))
                 self._recovered('mistral_unavailable')
                 self._recovered('mistral_schema_failure')
+                self._recovered('mistral_quota_exhausted')
                 break
             except (
                 APIConnectionError,
@@ -698,6 +713,11 @@ class PremiumSearchService:
                 self.store.update_run(
                     run['search_run_id'], phase='analyzing', retry_at=None
                 )
+            except AnalysisUnavailable as error:
+                if str(error) == 'daily_limit':
+                    raise LLMQuotaExhausted() from error
+                self._error('mistral_schema_failure')
+                break
             except Exception:
                 self._error('mistral_schema_failure')
                 break

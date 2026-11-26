@@ -223,6 +223,7 @@ class CandidateSearch:
             reason = source['reason']
             message = {
                 'free_quota_exhausted': 'Бесплатная квота поиска Telegram исчерпана. Уже найденные результаты сохранены.',
+                'llm_quota_exhausted': 'Дневной лимит анализа исчерпан. Он обновится в 00:00 UTC.',
                 'time_limit_reached': 'Время поиска истекло. Уже найденные результаты сохранены.',
                 'no_recent_candidates': 'Не найдено свежих сообщений для анализа по этой роли.',
             }.get(reason, reason)

@@ -58,6 +58,8 @@ The Mini App and bot use the same profile and registry. In the Mini App, tempora
 
 The delivery worker checks for new matches every five seconds when automatic delivery is enabled.
 
+When the application's daily Mistral limit is exhausted, Premium search stops with a partial result and reports that the limit resets at 00:00 UTC.
+
 The Candidate Bot checks daily for registry analyses older than 60 days and prunes at most 100 eligible vacancies per pass. It defers while search work is active, protects saved vacancies and uncertain deliveries, and creates a private SQLite backup at `data/backups/registry-retention-latest.sqlite3` before changing data. Source identities and delivery history remain available. SQLite does not automatically return freed space to the filesystem.
 
 Operators can inspect a batch with `PYTHONPATH=src python scripts/prune_registry.py --candidate-db PATH`. The command defaults to a dry run. For manual application, stop all writers and search workers, then add `--apply --workers-stopped --backup NEW_PATH`.

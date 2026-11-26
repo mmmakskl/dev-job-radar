@@ -577,6 +577,45 @@ def test_budget_counts_retries_and_review_retained(tmp_path):
     assert svc._wait.await_args_list[0].args[1] >= 1
 
 
+def test_daily_llm_quota_stops_search_without_consuming_other_candidates(tmp_path):
+    from tg_vacancy_bot.llm.universal import AnalysisUnavailable
+
+    analyzer = AsyncMock(side_effect=AnalysisUnavailable('daily_limit'))
+    svc, store, _, _, _, _ = setup(
+        tmp_path,
+        [message(), message(2, 'Hiring Go backend engineer extra')],
+        analyzer=analyzer,
+    )
+    run = store.create_run(query='Golang')
+    asyncio.run(svc.tick())
+    current = store.get_run(run['search_run_id'])
+    assert analyzer.await_count == 1
+    assert current['status'] == 'completed_with_errors'
+    assert current['error_reason'] == 'llm_quota_exhausted'
+    assert store.list_results(run['search_run_id'], status='pending')['total'] == 2
+    analyzer.side_effect = None
+    analyzer.return_value = decision()
+    store.create_run(query='Golang again')
+    asyncio.run(svc.tick())
+    assert svc.telemetry.attention_errors() == []
+
+
+def test_daily_llm_quota_keeps_already_accepted_results(tmp_path):
+    from tg_vacancy_bot.llm.universal import AnalysisUnavailable
+
+    analyzer = AsyncMock(side_effect=[decision(), AnalysisUnavailable('daily_limit')])
+    svc, store, _, _, _, _ = setup(
+        tmp_path,
+        [message(), message(2, 'Hiring Go backend engineer extra')],
+        analyzer=analyzer,
+    )
+    run = store.create_run(query='Golang')
+    asyncio.run(svc.tick())
+    assert store.get_run(run['search_run_id'])['status'] == 'completed_with_errors'
+    assert store.list_results(run['search_run_id'], status='accepted')['total'] == 1
+    assert store.list_results(run['search_run_id'], status='pending')['total'] == 1
+
+
 def test_schema_failure_not_retried(tmp_path):
     svc, store, _, _, analyzer, _ = setup(
         tmp_path,
