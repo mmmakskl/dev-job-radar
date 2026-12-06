@@ -18,6 +18,7 @@ from fastapi import Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from tg_vacancy_bot.candidate_catalog import (
+    AI_ENGINEERING_ENABLED,
     PROFILE_CONTRACT,
     role_path,
     validate_profile_path,
@@ -173,13 +174,19 @@ def _requested_stacks(body: ProfileInput, current: dict | None = None) -> list[s
 
 
 def _profile_path(
-    body: ProfileInput, current: dict | None = None
+    body: ProfileInput, current: dict | None = None, *, include_disabled: bool = False
 ) -> tuple[str, str, str]:
-    path = role_path(body.role_id)
+    path = role_path(body.role_id, include_disabled=include_disabled)
+    if include_disabled and (path is None or path[0] != body.direction_id):
+        path = role_path(body.role_id)
     if path is None or path[0] != body.direction_id:
         raise HTTPException(422, 'Выберите роль в указанном направлении')
     try:
-        validate_profile_path(*path, stacks=_requested_stacks(body, current))
+        validate_profile_path(
+            *path,
+            stacks=_requested_stacks(body, current),
+            include_disabled=include_disabled,
+        )
     except ValueError as exc:
         raise HTTPException(422, 'Выберите стек, подходящий роли') from exc
     return path
@@ -393,6 +400,7 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
             'active_profile_id': active.profile_id if active else None,
             'profile_state': candidates().get_active_profile_state(user['id']),
             'premium_enabled': catalog_search_allowed(f"candidate:{user['id']}"),
+            'ai_engineering_enabled': AI_ENGINEERING_ENABLED,
         }
 
     @app.post(PREFIX + '/profiles', status_code=201)
@@ -421,7 +429,13 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
             raise HTTPException(404, 'Профиль не найден')
         if current.version != body.version:
             raise HTTPException(409, 'Профиль изменён. Обновите страницу.')
-        direction, specialization, role = _profile_path(body, current.preferences)
+        same_path = (body.direction_id, body.role_id) == (
+            current.direction_id,
+            current.role_id,
+        )
+        direction, specialization, role = _profile_path(
+            body, current.preferences, include_disabled=same_path
+        )
         try:
             updated = candidates().update_profile(
                 owner,

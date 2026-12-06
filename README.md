@@ -56,6 +56,10 @@ In Premium search results, choosing “Добавить канал в источ
 
 The Mini App and bot use the same profile and registry. In the Mini App, temporary feed filters narrow the active profile's matches without changing its settings or notifications; persistent filters are edited in the profile. Missing source text is shown as unavailable; the application does not invent a description.
 
+AI Engineering offers AI Engineer and Applied AI Engineer profiles. Data/ML offers Data Scientist, Data Engineer, ML Engineer and MLOps Engineer. Existing AI Engineer profiles retain their preferences when moved to AI Engineering. Role-specific skills and Premium search queries use the same profile filters as the rest of the catalog.
+
+Operators can inspect a bounded batch of retained AI/ML source texts from the last 60 days with `PYTHONPATH=src python scripts/reanalyze_ai_history.py --candidate-db PATH`. The default is read-only. Before applying, stop all registry writers and delivery workers, back up the database, create `candidate-delivery.hold` in `DATA_DIR`, and run the same command with `--apply --workers-stopped`. Each batch is limited to 100 items (25 by default), consumes the shared Mistral quota, and stops on errors. Repeat the command to resume; already updated analyses are skipped. An unconfirmed result leaves the previous analysis intact and prints a hashed review key; after investigation an operator can explicitly pass `--skip-review-key KEY` (repeat for each reviewed key) to continue. Keep delivery held while reconciling the backfill as described in the registry operations guide.
+
 The delivery worker checks every five seconds for active profiles using automatic delivery. Manual profiles do not trigger delivery scans. Hourly delivery skips repeat scans within the same local hour when the registry has not changed; outstanding reservations remain eligible for recovery.
 
 When the application's daily Mistral limit is exhausted, Premium search stops with a partial result and reports that the limit resets at 00:00 UTC.

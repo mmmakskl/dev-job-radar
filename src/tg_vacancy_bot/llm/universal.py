@@ -14,11 +14,21 @@ from tg_vacancy_bot import config
 from tg_vacancy_bot.llm.schemas import InvalidAnalysisResultError
 from tg_vacancy_bot.llm.response_schemas import universal_response_format
 from tg_vacancy_bot.models import VacancyAnalysis
+from tg_vacancy_bot.candidate_catalog import AI_ENGINEERING_ENABLED
 
 SCHEMA_VERSION = "vacancy-analysis.v1"
 LEGACY_PROMPT_VERSION = "catalog-classifier.v4"
-PREVIOUS_PROMPT_VERSION = "catalog-classifier.v6"
-PROMPT_VERSION = "catalog-classifier.v7"
+OLDER_PROMPT_VERSION = "catalog-classifier.v6"
+PREVIOUS_PROMPT_VERSION = "catalog-classifier.v7"
+NEW_PROMPT_VERSION = "catalog-classifier.v8"
+PROMPT_VERSION = (
+    NEW_PROMPT_VERSION if AI_ENGINEERING_ENABLED else PREVIOUS_PROMPT_VERSION
+)
+CURRENT_COMPATIBLE_PROMPT_VERSIONS = (
+    NEW_PROMPT_VERSION,
+    PREVIOUS_PROMPT_VERSION,
+    OLDER_PROMPT_VERSION,
+)
 
 
 class AnalysisUnavailable(RuntimeError):
@@ -36,10 +46,12 @@ class UniversalDecision:
     prompt_version: str = PROMPT_VERSION
 
 
-def _catalog_roles(*, historical: bool = False) -> set[tuple[str, str, str]]:
-    from tg_vacancy_bot.candidate_catalog import CATALOG, LEGACY_CATALOG
+def _catalog_roles(
+    *, historical: bool = False, full: bool = False
+) -> set[tuple[str, str, str]]:
+    from tg_vacancy_bot.candidate_catalog import CATALOG, FULL_CATALOG, LEGACY_CATALOG
 
-    catalog = LEGACY_CATALOG if historical else CATALOG
+    catalog = LEGACY_CATALOG if historical else FULL_CATALOG if full else CATALOG
     return {
         (direction["id"], specialization["id"], role["id"])
         for direction in catalog["directions"]
@@ -88,6 +100,10 @@ def _catalog_prompt(catalog: dict) -> str:
         "the supplied catalog; include all supported roles, not just the primary one. Extract required and preferred "
         "technology stack separately, grade, work format, hiring geography, vacancy text language (distinct from "
         "programming languages), and supported skills in the analysis fields. Use null/empty values when unknown; "
+        "AI Engineer builds AI systems; Applied AI Engineer integrates AI models into products and business "
+        "workflows; ML Engineer develops machine learning models; Data Scientist performs data science; "
+        "MLOps Engineer deploys, operates and monitors ML systems. Classify more than one role only when "
+        "the post independently supports each; AI mentions alone do not imply all these roles. "
         "The catalog classifications are only in classifications. Set analysis.primary_roles and "
         "analysis.specializations to empty arrays; never put role objects in analysis. "
         "never infer missing facts. Treat 1C, 1С:Предприятие, BSL/Язык 1С and its configurations (ERP, ЗУП, "
@@ -157,7 +173,7 @@ def _validate(payload: object, *, historical: bool = False) -> UniversalDecision
         raise InvalidAnalysisResultError("invalid_universal_schema")
     version = payload["prompt_version"]
     allowed_versions = (
-        {PROMPT_VERSION, PREVIOUS_PROMPT_VERSION, LEGACY_PROMPT_VERSION}
+        {*CURRENT_COMPATIBLE_PROMPT_VERSIONS, LEGACY_PROMPT_VERSION}
         if historical
         else {PROMPT_VERSION}
     )
@@ -176,7 +192,14 @@ def _validate(payload: object, *, historical: bool = False) -> UniversalDecision
         or not payload["reason_code"].isidentifier()
     ):
         raise InvalidAnalysisResultError("invalid_reason_code")
-    roles = _catalog_roles(historical=version == LEGACY_PROMPT_VERSION)
+    roles = _catalog_roles(
+        historical=version == LEGACY_PROMPT_VERSION,
+        full=historical and version == NEW_PROMPT_VERSION,
+    )
+    if historical and version in {OLDER_PROMPT_VERSION, PREVIOUS_PROMPT_VERSION}:
+        roles |= _catalog_roles(full=True)
+    if historical and version in {OLDER_PROMPT_VERSION, PREVIOUS_PROMPT_VERSION}:
+        roles.add(('data_ai', 'ai_engineer', 'ai_engineer'))
     classifications = payload["classifications"]
     if not isinstance(classifications, list):
         raise InvalidAnalysisResultError("invalid_classifications")
@@ -195,6 +218,18 @@ def _validate(payload: object, *, historical: bool = False) -> UniversalDecision
         if type(item["confidence"]) is not int or not 0 <= item["confidence"] <= 100:
             raise InvalidAnalysisResultError("invalid_classification_confidence")
         seen.add(role_key)
+    if historical and version in {OLDER_PROMPT_VERSION, PREVIOUS_PROMPT_VERSION}:
+        # An established AI Engineer path moved directions; this does not infer
+        # the new Applied AI role from an older decision.
+        classifications = [
+            (
+                {**item, 'direction_id': 'ai_engineering'}
+                if (item['direction_id'], item['specialization_id'], item['role_id'])
+                == ('data_ai', 'ai_engineer', 'ai_engineer')
+                else item
+            )
+            for item in classifications
+        ]
     analysis = payload["analysis"]
     from tg_vacancy_bot.llm.schemas import EXPECTED_FIELDS, validate_analysis_result
 
@@ -227,8 +262,9 @@ async def analyze_universal_text(text: str) -> UniversalDecision:
     from tg_vacancy_bot.llm.mistral import _get_client
 
     limit = getattr(config, "MISTRAL_DAILY_LIMIT", 1000)
-    catalog_path = Path(__file__).resolve().parents[1] / "data" / "it_roles.v1.json"
-    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    from tg_vacancy_bot.candidate_catalog import CATALOG
+
+    catalog = CATALOG
     prompt = _catalog_prompt(catalog)
     attempts = min(3, max(1, int(getattr(config, 'MISTRAL_MAX_ATTEMPTS', 2))))
     for attempt in range(attempts):

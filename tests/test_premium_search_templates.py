@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from tg_vacancy_bot.candidate_catalog import CATALOG
+from tg_vacancy_bot.candidate_catalog import AI_ENGINEERING_ENABLED, CATALOG
 from tg_vacancy_bot.premium_search.templates import (
     _TEMPLATES,
     compose_query,
@@ -17,7 +17,7 @@ def test_templates_cover_catalog_roles_and_role_stack_pairs():
         for specialization in direction['specializations']:
             for role in specialization['roles']:
                 expected_roles.add(role['id'])
-    assert len(expected_roles) == 47
+    assert len(expected_roles) == (49 if AI_ENGINEERING_ENABLED else 47)
     for role_id in expected_roles:
         templates = list_templates({'role_id': role_id, 'preferences': {}})
         assert templates and templates[0].id == f'role:{role_id}'

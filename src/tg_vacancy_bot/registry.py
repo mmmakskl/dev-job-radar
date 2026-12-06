@@ -13,9 +13,14 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
-from tg_vacancy_bot.candidate_catalog import PROFILE_CONTRACT
+from tg_vacancy_bot.candidate_catalog import (
+    AI_ENGINEERING_ENABLED,
+    PROFILE_CONTRACT,
+    classification_matches_direction,
+)
 from tg_vacancy_bot.llm.universal import (
-    PREVIOUS_PROMPT_VERSION,
+    CURRENT_COMPATIBLE_PROMPT_VERSIONS,
+    NEW_PROMPT_VERSION,
     PROMPT_VERSION,
     SCHEMA_VERSION,
     UniversalDecision,
@@ -30,7 +35,7 @@ from tg_vacancy_bot.telegram.candidate_store import (
     callback_key_for,
 )
 
-MATCHER_VERSION = 'profile-match.v7'
+MATCHER_VERSION = 'profile-match.v8'
 REGISTRY_VERSION = 2
 
 
@@ -183,6 +188,28 @@ class VacancyRegistry:
                     expires_at TEXT,
                     PRIMARY KEY(kind,key)
                 );
+                CREATE TABLE IF NOT EXISTS registry_deferred_reanalysis (
+                    vacancy_id TEXT PRIMARY KEY,
+                    post_link TEXT NOT NULL,
+                    published_at TEXT,
+                    source_type TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    channel_name TEXT NOT NULL,
+                    raw_text TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS registry_deferred_conflicts (
+                    vacancy_id TEXT NOT NULL,
+                    text_hash TEXT NOT NULL,
+                    post_link TEXT NOT NULL,
+                    published_at TEXT,
+                    source_type TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    channel_name TEXT NOT NULL,
+                    raw_text TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(vacancy_id,text_hash)
+                );
             ''')
             self.candidates._add_column_if_missing(
                 c, 'registry_analyses', 'raw_text', 'TEXT'
@@ -255,6 +282,88 @@ class VacancyRegistry:
             ).fetchone()
             if alias:
                 vacancy_id = alias['canonical_vacancy_id']
+            previous = c.execute(
+                '''SELECT a.prompt_version,a.raw_text FROM registry_vacancies v
+                   JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
+                   WHERE v.vacancy_id=?''',
+                (vacancy_id,),
+            ).fetchone()
+            deferred = c.execute(
+                'SELECT raw_text FROM registry_deferred_reanalysis WHERE vacancy_id=?',
+                (vacancy_id,),
+            ).fetchone()
+            if deferred is not None and deferred['raw_text'] != raw_text:
+                if previous is None or (previous['raw_text'] or '') != raw_text:
+                    c.execute(
+                        '''INSERT OR IGNORE INTO registry_deferred_conflicts
+                        (vacancy_id,text_hash,post_link,published_at,source_type,external_id,channel_name,raw_text,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?)''',
+                        (
+                            vacancy_id,
+                            hashlib.sha256(raw_text.encode()).hexdigest(),
+                            post_link,
+                            published,
+                            source_type,
+                            external_id,
+                            channel_name,
+                            raw_text,
+                            now,
+                        ),
+                    )
+                c.commit()
+                return self.get(vacancy_id)
+            conflict = c.execute(
+                'SELECT 1 FROM registry_deferred_conflicts WHERE vacancy_id=? LIMIT 1',
+                (vacancy_id,),
+            ).fetchone()
+            if conflict:
+                c.commit()
+                return self.get(vacancy_id)
+            if (
+                deferred is not None
+                and decision is not None
+                and decision.prompt_version == NEW_PROMPT_VERSION
+                and deferred['raw_text'] != raw_text
+            ):
+                # A delayed v8 worker must not unhide the stale version while
+                # newer source evidence is waiting for analysis.
+                c.commit()
+                return self.get(vacancy_id)
+            if (
+                previous is not None
+                and previous['prompt_version'] == NEW_PROMPT_VERSION
+                and (decision is None or decision.prompt_version != NEW_PROMPT_VERSION)
+            ):
+                # An older process may still be draining work during rollout.
+                # Preserve v8. If source text changed, hide stale results until
+                # a v8-capable worker reanalyses the new source.
+                if (previous['raw_text'] or '') != raw_text:
+                    c.execute(
+                        '''INSERT INTO registry_deferred_reanalysis
+                        (vacancy_id,post_link,published_at,source_type,external_id,channel_name,raw_text,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?)
+                        ON CONFLICT(vacancy_id) DO UPDATE SET
+                          post_link=excluded.post_link,published_at=excluded.published_at,
+                          source_type=excluded.source_type,external_id=excluded.external_id,
+                          channel_name=excluded.channel_name,raw_text=excluded.raw_text,
+                          updated_at=excluded.updated_at''',
+                        (
+                            vacancy_id,
+                            post_link,
+                            published,
+                            source_type,
+                            external_id,
+                            channel_name,
+                            raw_text,
+                            now,
+                        ),
+                    )
+                    c.execute(
+                        'UPDATE registry_vacancies SET eligible_at=NULL WHERE vacancy_id=?',
+                        (vacancy_id,),
+                    )
+                c.commit()
+                return self.get(vacancy_id)
             c.execute(
                 '''INSERT INTO registry_vacancies
                    (vacancy_id,post_link,published_at,discovered_at,eligible_at,updated_at)
@@ -382,6 +491,11 @@ class VacancyRegistry:
                             'accepted' if accepted else 'review',
                         ),
                     )
+            if decision and decision.prompt_version == NEW_PROMPT_VERSION:
+                c.execute(
+                    'DELETE FROM registry_deferred_reanalysis WHERE vacancy_id=? AND raw_text=?',
+                    (vacancy_id, raw_text),
+                )
         registered = self.get(vacancy_id)
         if decision and decision.is_vacancy:
             a = decision.analysis
@@ -400,15 +514,23 @@ class VacancyRegistry:
     def reusable_decision(
         self, vacancy_id: str, raw_text: str
     ) -> UniversalDecision | None:
-        """Reuse only the current version for unchanged source text."""
+        """Reuse unchanged text, including v8 on the feature-disabled bridge."""
         digest = hashlib.sha256(raw_text.encode()).hexdigest()
         with self._connect() as c:
             row = c.execute(
                 """SELECT a.decision_json FROM registry_vacancies v
                 JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
-                WHERE v.vacancy_id=? AND a.schema_version=? AND a.prompt_version=?
+                WHERE v.vacancy_id=? AND a.schema_version=?
+                AND (a.prompt_version=? OR (? AND a.prompt_version=?))
                 AND EXISTS (SELECT 1 FROM registry_sources s WHERE s.vacancy_id=v.vacancy_id AND s.text_hash=?)""",
-                (vacancy_id, SCHEMA_VERSION, PROMPT_VERSION, digest),
+                (
+                    vacancy_id,
+                    SCHEMA_VERSION,
+                    PROMPT_VERSION,
+                    not AI_ENGINEERING_ENABLED,
+                    NEW_PROMPT_VERSION,
+                    digest,
+                ),
             ).fetchone()
         return (
             decision_from_payload(json.loads(row['decision_json']))
@@ -507,8 +629,8 @@ class VacancyRegistry:
                 MATCHER_VERSION,
             ]
             if current_contract:
-                missing_query += ' AND a.prompt_version IN (?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
-                missing_parameters.extend((PROMPT_VERSION, PREVIOUS_PROMPT_VERSION, ''))
+                missing_query += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
+                missing_parameters.extend((*CURRENT_COMPATIBLE_PROMPT_VERSIONS, ''))
             if vacancy_ids is not None:
                 marks = ','.join('?' for _ in vacancy_ids)
                 missing_query += f' AND v.vacancy_id IN ({marks})'
@@ -516,8 +638,7 @@ class VacancyRegistry:
             missing = c.execute(missing_query, missing_parameters).fetchall()
             for row in missing:
                 if current_contract and (
-                    row['prompt_version']
-                    not in {PROMPT_VERSION, PREVIOUS_PROMPT_VERSION}
+                    row['prompt_version'] not in CURRENT_COMPATIBLE_PROMPT_VERSIONS
                     or not row['raw_text']
                 ):
                     continue
@@ -529,7 +650,9 @@ class VacancyRegistry:
                     (
                         item
                         for item in decision.classifications
-                        if item['direction_id'] == profile.direction_id
+                        if classification_matches_direction(
+                            item['direction_id'], profile.direction_id, item['role_id']
+                        )
                         and (not current_contract or item['role_id'] == profile.role_id)
                     ),
                     None,
@@ -575,8 +698,8 @@ class VacancyRegistry:
                 query += f' AND v.vacancy_id IN ({marks})'
                 parameters.extend(sorted(vacancy_ids))
             if current_contract:
-                query += ' AND a.prompt_version IN (?,?) AND a.raw_text IS NOT NULL'
-                parameters.extend((PROMPT_VERSION, PREVIOUS_PROMPT_VERSION))
+                query += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL'
+                parameters.extend(CURRENT_COMPATIBLE_PROMPT_VERSIONS)
             delivery_table = c.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='candidate_personal_deliveries'"
             ).fetchone()
@@ -641,8 +764,8 @@ class VacancyRegistry:
             MATCHER_VERSION,
         ]
         if profile.preferences.get('profile_contract') == PROFILE_CONTRACT:
-            query += ' AND a.prompt_version IN (?,?) AND a.raw_text IS NOT NULL'
-            parameters.extend((PROMPT_VERSION, PREVIOUS_PROMPT_VERSION))
+            query += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL'
+            parameters.extend(CURRENT_COMPATIBLE_PROMPT_VERSIONS)
         with self._connect() as connection:
             return int(connection.execute(query, parameters).fetchone()[0])
 

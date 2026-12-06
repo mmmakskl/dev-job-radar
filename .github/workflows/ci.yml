@@ -38,7 +38,10 @@ jobs:
           venv/bin/python -m pip install -r requirements-dev.txt
 
       - name: Run CI checks
-        run: make ci
+        run: AI_ENGINEERING_ENABLED=false make ci
+
+      - name: Test enabled AI Engineering rollout
+        run: AI_ENGINEERING_ENABLED=true make test
 
       - name: Set up Node
         uses: actions/setup-node@v4

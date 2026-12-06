@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "directions": [
     {
       "id": "development",
@@ -770,10 +770,12 @@
     },
     {
       "id": "data_ai",
-      "label": "Данные и AI",
+      "label": "Данные и ML",
       "synonyms": [
-        "Данные и AI",
-        "data_ai"
+        "Данные и ML",
+        "data_ai",
+        "Data and ML",
+        "Данные и AI"
       ],
       "specializations": [
         {
@@ -849,6 +851,43 @@
           ]
         },
         {
+          "id": "mlops_engineering",
+          "synonyms": [
+            "MLOps Engineer",
+            "инженер MLOps"
+          ],
+          "roles": [
+            {
+              "id": "mlops_engineer",
+              "label": "MLOps Engineer",
+              "synonyms": [
+                "MLOps Engineer",
+                "mlops engineer",
+                "инженер MLOps"
+              ],
+              "stacks": [
+                "python",
+                "mlops",
+                "docker",
+                "kubernetes",
+                "mlflow",
+                "airflow"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ai_engineering",
+      "label": "AI Engineering",
+      "synonyms": [
+        "AI Engineering",
+        "ai_engineering",
+        "Инженерия искусственного интеллекта"
+      ],
+      "specializations": [
+        {
           "id": "ai_engineer",
           "synonyms": [
             "AI-инженер",
@@ -860,13 +899,46 @@
               "label": "AI-инженер",
               "synonyms": [
                 "AI-инженер",
-                "ai engineer"
+                "ai engineer",
+                "инженер искусственного интеллекта"
               ],
               "stacks": [
                 "python",
                 "llm",
                 "rag",
+                "agents",
+                "embeddings",
+                "evaluation",
+                "langchain",
                 "pytorch"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "applied_ai_engineer",
+          "synonyms": [
+            "Applied AI Engineer",
+            "инженер прикладного искусственного интеллекта"
+          ],
+          "roles": [
+            {
+              "id": "applied_ai_engineer",
+              "label": "Applied AI Engineer",
+              "synonyms": [
+                "Applied AI Engineer",
+                "applied ai engineer",
+                "прикладной AI-инженер",
+                "инженер прикладного искусственного интеллекта"
+              ],
+              "stacks": [
+                "python",
+                "llm",
+                "rag",
+                "agents",
+                "embeddings",
+                "evaluation",
+                "langchain"
               ]
             }
           ]

@@ -50,6 +50,13 @@ def _load_templates() -> tuple[QueryTemplate, ...]:
 _TEMPLATES = _load_templates()
 _BY_ID = {template.id: template for template in _TEMPLATES}
 _ROLE_SEARCH_ALIASES = {
+    'ai_engineer': ('ai engineer', 'ai-инженер', 'инженер искусственного интеллекта'),
+    'applied_ai_engineer': (
+        'applied ai engineer',
+        'прикладной ai-инженер',
+        'инженер прикладного искусственного интеллекта',
+    ),
+    'mlops_engineer': ('mlops engineer', 'инженер mlops', 'ml operations engineer'),
     'systems_analyst': (
         'системный аналитик',
         'системного аналитика',

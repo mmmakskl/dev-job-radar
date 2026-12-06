@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -40,7 +42,10 @@ jobs:
           venv/bin/python -m pip install -r requirements-dev.txt
 
       - name: Run CI checks
-        run: make ci
+        run: AI_ENGINEERING_ENABLED=false make ci
+
+      - name: Test enabled AI Engineering rollout
+        run: AI_ENGINEERING_ENABLED=true make test
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -63,6 +68,9 @@ jobs:
 
       - name: Build deploy image
         run: docker build --platform linux/amd64 --label org.opencontainers.image.revision="${GITHUB_SHA}" --tag dev-job-radar-bot:latest .
+
+      - name: Test bridge activation and rollback
+        run: RUN_BRIDGE_DOCKER_TEST=1 BRIDGE_DOCKER_IMAGE=dev-job-radar-bot:latest venv/bin/python -m pytest -q tests/test_bridge_container.py
 
   deploy:
     needs: checks

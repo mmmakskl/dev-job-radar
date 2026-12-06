@@ -54,6 +54,7 @@ export type CandidateMe = {
   active_profile_id: string | null;
   profile_state: 'none' | 'single' | 'ambiguous';
   premium_enabled: boolean;
+  ai_engineering_enabled: boolean;
 };
 export type ProfilePayload = {
   name: string;

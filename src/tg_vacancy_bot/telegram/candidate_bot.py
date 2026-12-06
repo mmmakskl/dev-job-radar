@@ -232,6 +232,13 @@ TECHNOLOGY_LABELS = {
     'accounting': '1С:Бухгалтерия',
     'trade_management': '1С:Управление торговлей',
     'pytorch': 'PyTorch',
+    'llm': 'LLM',
+    'rag': 'RAG',
+    'agents': 'AI agents',
+    'embeddings': 'Embeddings',
+    'evaluation': 'Evaluation',
+    'langchain': 'LangChain',
+    'mlflow': 'MLflow',
     'tensorflow': 'TensorFlow',
     'mlops': 'MLOps',
     'figma': 'Figma',
@@ -1519,6 +1526,11 @@ class CandidateBot:
 
     @staticmethod
     def _required_skills_hint(values: dict) -> str:
+        role_examples = {
+            'ai_engineer': 'LLM, evaluation, PyTorch',
+            'applied_ai_engineer': 'RAG, agents, embeddings',
+            'mlops_engineer': 'MLflow, Kubernetes, Docker',
+        }
         examples = {
             'go': 'PostgreSQL, gRPC, Docker',
             'python': 'Django или FastAPI, PostgreSQL',
@@ -1535,7 +1547,9 @@ class CandidateBot:
         language = preferences.get('primary_language') or next(
             (item for item in preferences.get('stacks', []) if item in examples), None
         )
-        example = examples.get(language, 'например, SQL или Docker')
+        example = role_examples.get(values.get('role_id')) or examples.get(
+            language, 'например, SQL или Docker'
+        )
         return f"Необязательно. Пример для ориентира: {example}. Это не добавит навыки автоматически; введите свои или пропустите."
 
     def _set_draft_value(self, draft: dict, value: str | list[str]) -> None:

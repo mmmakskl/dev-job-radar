@@ -4,7 +4,7 @@ import asyncio
 import json
 from dataclasses import replace
 
-from tg_vacancy_bot.candidate_catalog import CATALOG, role_path
+from tg_vacancy_bot.candidate_catalog import AI_ENGINEERING_ENABLED, CATALOG, role_path
 from tg_vacancy_bot.llm.universal import (
     LEGACY_PROMPT_VERSION,
     PREVIOUS_PROMPT_VERSION,
@@ -30,7 +30,8 @@ EXPECTED_DIRECTIONS = [
     'Менеджмент',
     'Руководство и архитектура',
     'Поддержка и клиентский сервис',
-    'Данные и AI',
+    'Данные и ML',
+    'AI Engineering',
     'Геймдев',
     'Маркетинг',
     'Информационная безопасность',
@@ -62,7 +63,8 @@ EXPECTED_ROLES = [
     ['Проджект-менеджер', 'Продакт-менеджер', 'Деливери-менеджер'],
     ['Руководитель разработки', 'Архитектор решений и ПО'],
     ['Customer Succes менеджер', 'Инженер технической поддержки'],
-    ['Data Scientist', 'ML-инженер', 'Дата-инженер', 'AI-инженер'],
+    ['Data Scientist', 'ML-инженер', 'Дата-инженер', 'MLOps Engineer'],
+    ['AI-инженер', 'Applied AI Engineer'],
     ['Разработчик игр', 'Геймдизайнер'],
     ['Маркетолог', 'SEO-специалист', 'SMM-специалист', 'Таргетоолог', 'PR-специалист'],
     ['Специалист по ИБ'],
@@ -72,10 +74,18 @@ EXPECTED_ROLES = [
 
 
 def test_public_catalog_is_exact_and_each_role_has_skills():
-    assert CATALOG['version'] == 3
+    expected_directions = list(EXPECTED_DIRECTIONS)
+    expected_roles = list(EXPECTED_ROLES)
+    if not AI_ENGINEERING_ENABLED:
+        expected_directions[9:11] = ['Данные и AI']
+        expected_roles[9:11] = [
+            ['Data Scientist', 'ML-инженер', 'Дата-инженер', 'AI-инженер']
+        ]
+    count = 49 if AI_ENGINEERING_ENABLED else 47
+    assert CATALOG['version'] == (4 if AI_ENGINEERING_ENABLED else 3)
     assert [
         direction['label'] for direction in CATALOG['directions']
-    ] == EXPECTED_DIRECTIONS
+    ] == expected_directions
     assert [
         [
             role['label']
@@ -83,15 +93,15 @@ def test_public_catalog_is_exact_and_each_role_has_skills():
             for role in spec['roles']
         ]
         for direction in CATALOG['directions']
-    ] == EXPECTED_ROLES
+    ] == expected_roles
     roles = [
         role
         for direction in CATALOG['directions']
         for spec in direction['specializations']
         for role in spec['roles']
     ]
-    assert len(roles) == 47
-    assert len({role['id'] for role in roles}) == 47
+    assert len(roles) == count
+    assert len({role['id'] for role in roles}) == count
     assert all(role['label'] and role['stacks'] for role in roles)
     assert role_path('onec_developer')[0] == 'development'
     assert role_path('qa_engineer')[0] == 'qa'

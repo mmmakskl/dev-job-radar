@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from tg_vacancy_bot.candidate_catalog import (
+    AI_ENGINEERING_ENABLED,
     CATALOG_VERSION,
     PROFILE_CONTRACT,
     migrate_legacy_role,
@@ -192,7 +193,73 @@ class CandidateStore:
                 ''')
             if previous_version < 5:
                 self._migrate_profiles_v3(connection)
-            connection.execute('PRAGMA user_version = 5')
+            if AI_ENGINEERING_ENABLED and previous_version < 6:
+                self._migrate_ai_direction(connection)
+            if AI_ENGINEERING_ENABLED:
+                connection.execute('PRAGMA user_version = 6')
+            elif previous_version < 5:
+                connection.execute('PRAGMA user_version = 5')
+
+    @staticmethod
+    def _migrate_ai_direction(connection: sqlite3.Connection) -> None:
+        """Move the existing AI role without losing its settings or history."""
+        rows = connection.execute(
+            "SELECT * FROM candidate_profiles WHERE direction_id='data_ai' "
+            "AND specialization_id='ai_engineer' AND role_id='ai_engineer'"
+        ).fetchall()
+        for row in rows:
+            now = utc_now()
+            version = row['current_version'] + 1
+            snapshot = {
+                'name': row['name'],
+                'direction_id': 'ai_engineering',
+                'specialization_id': row['specialization_id'],
+                'role_id': row['role_id'],
+                'preferences': json.loads(row['preferences_json']),
+                'is_active': bool(row['is_active']),
+                'catalog_version': CATALOG_VERSION,
+            }
+            connection.execute(
+                'UPDATE candidate_profiles SET direction_id=?, current_version=?, '
+                'updated_at=? WHERE profile_id=?',
+                ('ai_engineering', version, now, row['profile_id']),
+            )
+            connection.execute(
+                'INSERT INTO candidate_profile_versions VALUES (?,?,?,?)',
+                (
+                    row['profile_id'],
+                    version,
+                    json.dumps(snapshot, ensure_ascii=False),
+                    now,
+                ),
+            )
+
+    def is_ai_direction_migration_version(
+        self, profile: CandidateProfile, old_version: int
+    ) -> bool:
+        """Accept only the immediate, otherwise unchanged AI direction migration."""
+        if (
+            profile.direction_id != 'ai_engineering'
+            or profile.specialization_id != 'ai_engineer'
+            or profile.role_id != 'ai_engineer'
+            or old_version != profile.version - 1
+        ):
+            return False
+        with self._connect() as connection:
+            rows = connection.execute(
+                'SELECT version,snapshot_json FROM candidate_profile_versions '
+                'WHERE profile_id=? AND version IN (?,?)',
+                (profile.profile_id, old_version, profile.version),
+            ).fetchall()
+        snapshots = {row['version']: json.loads(row['snapshot_json']) for row in rows}
+        old = snapshots.get(old_version)
+        new = snapshots.get(profile.version)
+        if not old or not new or old.get('direction_id') != 'data_ai':
+            return False
+        old = {**old, 'direction_id': 'ai_engineering'}
+        old.pop('catalog_version', None)
+        new.pop('catalog_version', None)
+        return old == new
 
     @staticmethod
     def _web_code_hash(code: str, secret: str) -> str:
@@ -590,19 +657,29 @@ class CandidateStore:
                 'is_active': current.is_active,
             }
             values.update(changes)
+            unchanged_path = (
+                values['direction_id'],
+                values['specialization_id'],
+                values['role_id'],
+            ) == (current.direction_id, current.specialization_id, current.role_id)
             if not isinstance(values['name'], str) or not values['name'].strip():
                 raise ValueError('Profile name must not be empty')
             if not isinstance(values['is_active'], bool):
                 raise ValueError('is_active must be a boolean')
             values['name'] = values['name'].strip()
             values['preferences'] = self._validate_preferences(values['preferences'])
-            if values['preferences'].get(
-                'profile_contract'
-            ) == PROFILE_CONTRACT and role_path(values['role_id']) != (
+            if values['preferences'].get('profile_contract') == PROFILE_CONTRACT and (
                 values['direction_id'],
                 values['specialization_id'],
                 values['role_id'],
-            ):
+            ) not in {
+                role_path(values['role_id']),
+                (
+                    role_path(values['role_id'], include_disabled=True)
+                    if unchanged_path
+                    else None
+                ),
+            }:
                 raise ValueError('Choose a role in the selected direction')
             self._validate_profile_path(
                 values['direction_id'],
@@ -613,6 +690,7 @@ class CandidateStore:
                     if values['preferences'].get('profile_contract') == PROFILE_CONTRACT
                     else values['preferences'].get('stacks', [])
                 ),
+                include_disabled=unchanged_path,
             )
             self._clear_invalid_template(
                 values['role_id'], values['preferences'], values['direction_id']
@@ -782,11 +860,14 @@ class CandidateStore:
                 return None
             if json.loads(row['preferences_json']).get(
                 'profile_contract'
-            ) == PROFILE_CONTRACT and role_path(row['role_id']) != (
+            ) == PROFILE_CONTRACT and (
                 row['direction_id'],
                 row['specialization_id'],
                 row['role_id'],
-            ):
+            ) not in {
+                role_path(row['role_id']),
+                role_path(row['role_id'], include_disabled=True),
+            }:
                 return None
             self._deactivate_others(connection, telegram_user_id, profile_id)
             current = self.get_profile(telegram_user_id, profile_id)
@@ -860,13 +941,21 @@ class CandidateStore:
         specialization_id: str,
         role_id: str,
         stacks: list[str],
+        *,
+        include_disabled: bool = False,
     ) -> None:
         if not specialization_id and not role_id:
             validate_direction_stacks(direction_id, stacks)
         elif not specialization_id or not role_id:
             raise ValueError('Legacy specialization and role must both be present')
         else:
-            validate_profile_path(direction_id, specialization_id, role_id, stacks)
+            validate_profile_path(
+                direction_id,
+                specialization_id,
+                role_id,
+                stacks,
+                include_disabled=include_disabled,
+            )
 
     def get_profile_versions(
         self, telegram_user_id: int, profile_id: str

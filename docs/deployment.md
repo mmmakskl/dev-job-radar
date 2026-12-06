@@ -28,7 +28,7 @@ The [production workflow](../.github/workflows/deploy.yml) runs on pushes to `ma
 - `VPS_SSH_KEY`: a dedicated private key authorized on the VPS
 - `VPS_KNOWN_HOSTS`: the VPS host key, verified against its fingerprint through a trusted channel
 
-The workflow loads the image over SSH, tags the previous image, and invokes [`scripts/deploy.sh`](../scripts/deploy.sh) with the checked commit SHA. The script validates configuration, starts the services, and checks readiness. On a failed deployment after service changes it attempts to restore the previous image. Server `.env`, credentials, session, and data are not replaced by the workflow.
+The workflow loads the image over SSH, tags the previous image, and invokes [`scripts/deploy.sh`](../scripts/deploy.sh) with the checked commit SHA. The script validates configuration, starts the services, and checks readiness. On a failed deployment after service changes it stops database writers and attempts to restore the previous image only if it supports the AI catalog and v8 analyses, or if the candidate databases contain no incompatible data. If the compatibility check cannot confirm safety, automatic rollback stops and leaves the data intact. Server `.env`, credentials, session, and data are not replaced by the workflow.
 
 For a manual deployment from the configured server checkout, with the required files and session already in place:
 
@@ -50,7 +50,18 @@ docker compose --profile candidate logs --tail=100 candidate-bot
 
 Check service health and the GitHub Actions run. Automatic personal delivery additionally requires `CANDIDATE_PROFILE_DELIVERY_ENABLED=true`, an active matching profile, and an automatic delivery mode. Enabling it on an existing database can deliver accumulated matches; review the backlog first.
 
-To restore the previous image manually:
+For AI history reanalysis, keep registry writers and delivery workers stopped and the delivery hold in place. The reanalysis command reports unresolved conflicts; use `PYTHONPATH=src python scripts/reanalyze_ai_history.py --candidate-db PATH --list-conflicts` to list review keys and text hashes without printing vacancy text. Inspect the relevant stored source and versions privately, compare them with the current source, and select the verified hash using `--resolve-conflict REVIEW_KEY TEXT_HASH --workers-stopped`. Never infer the newest version from analysis completion order. Then run the normal bounded `--apply --workers-stopped` batch and reconcile delivery before releasing the hold. If the source cannot be verified, leave the conflict unresolved and the vacancy hidden. Treat the SQLite database and any inspected source text as private.
+
+Before restoring the previous image manually, confirm it can read the current candidate databases. The AI catalog migration changes existing profiles and v8 analyses cannot be read by pre-AI images. A database backup alone does not include external Telegram deliveries or changes made after the backup. If automatic rollback stopped on compatibility, preserve the current databases, inspect logs, and recover with a compatible image or a reviewed forward fix; do not blindly restore an old database or start the pre-AI image against migrated data.
+
+For recovery after the compatibility guard stops a rollback:
+
+1. Keep the bot, admin, and candidate worker stopped. Confirm with `docker compose --profile candidate ps -a`; if needed, run `docker compose --profile candidate stop bot admin candidate-bot`.
+2. Preserve the stopped data directory, including SQLite WAL and shared-memory files, in a private location outside the checkout. For example, create a directory with `umask 077; mkdir -p /home/deploy/recovery` and copy `data/` into a **new**, uniquely named subdirectory using `cp -a`. Verify sufficient space and that the copy succeeded before proceeding. The backup includes sensitive user data and Telegram sessions.
+3. Review the failure and image revisions. Prefer deploying a corrected image that understands the AI catalog and v8 analyses through the normal verified workflow. Verify all service health checks after it starts.
+4. If an older image is essential, first assess and explicitly reconcile profiles, saved vacancies, delivery reservations and history, search state, and external Telegram sends made after any candidate backup. Restoring a pre-upgrade SQLite backup discards later local writes and can cause omissions or duplicate notifications because Telegram sends cannot be rolled back. A backup is therefore not an automatic recovery procedure. Keep services stopped until a reviewed recovery procedure accounts for these changes.
+
+When compatibility has been verified, restore the previous image:
 
 ```bash
 cd /home/deploy/apps/dev-job-radar

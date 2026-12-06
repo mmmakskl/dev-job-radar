@@ -112,7 +112,7 @@ def test_every_catalog_role_title_passes_history_prefilter():
         for specialization in direction['specializations']
         for role in specialization['roles']
     ]
-    assert len(labels) == 47
+    assert len(labels) == (49 if CATALOG['version'] == 4 else 47)
     assert all(universal_prefilter(label) for label in labels)
 
 

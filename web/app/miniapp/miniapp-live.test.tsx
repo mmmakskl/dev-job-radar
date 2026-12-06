@@ -31,6 +31,66 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete (window as Window & { Telegram?: unknown }).Telegram; });
 
+it('shows role-specific AI and MLOps skill examples without selecting them', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', premium_enabled: true, ai_engineering_enabled: true });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [], total: 0 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live Profile');
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: /профили/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Новый профиль' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Направление' }), { target: { value: 'ai_engineering' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Роль' }), { target: { value: 'applied_ai_engineer' } });
+  const skills = screen.getByPlaceholderText('RAG, agents, embeddings');
+  expect(skills).toHaveValue('');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Направление' }), { target: { value: 'data_ai' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Роль' }), { target: { value: 'mlops_engineer' } });
+  expect(screen.getByPlaceholderText('MLflow, Kubernetes, Docker')).toHaveValue('');
+});
+
+it('hides new AI roles while the bridge flag is disabled', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', premium_enabled: true, ai_engineering_enabled: false });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [], total: 0 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live Profile');
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: /профили/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Новый профиль' }));
+  const direction = screen.getByRole('combobox', { name: 'Направление' });
+  expect(within(direction).queryByRole('option', { name: 'AI Engineering' })).not.toBeInTheDocument();
+  fireEvent.change(direction, { target: { value: 'data_ai' } });
+  const role = screen.getByRole('combobox', { name: 'Роль' });
+  expect(within(role).queryByRole('option', { name: 'Applied AI Engineer' })).not.toBeInTheDocument();
+  expect(within(role).queryByRole('option', { name: 'MLOps Engineer' })).not.toBeInTheDocument();
+  expect(within(role).getByRole('option', { name: 'AI-инженер' })).toBeInTheDocument();
+});
+
+it('keeps a migrated AI profile visible and editable when bridge mode is restored', async () => {
+  const profile = { ...liveProfile, name: 'Applied AI profile', direction_id: 'ai_engineering', role_id: 'applied_ai_engineer' };
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [profile], active_profile_id: 'p1', premium_enabled: true, ai_engineering_enabled: false });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [], total: 0 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Applied AI profile');
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: /профили/i }));
+  expect(screen.getByText('AI Engineering · Applied AI Engineer')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Изменить/ }));
+  expect(screen.getByRole('combobox', { name: 'Направление' })).toHaveValue('ai_engineering');
+  expect(screen.getByRole('combobox', { name: 'Роль' })).toHaveValue('applied_ai_engineer');
+});
+
 it('shows one-time-code sign in outside Telegram without sample vacancies', async () => {
   delete (window as Window & { Telegram?: unknown }).Telegram;
   const fetchMock = vi.fn(() => response({ authenticated: false }));

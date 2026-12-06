@@ -7,7 +7,10 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-from tg_vacancy_bot.candidate_catalog import PROFILE_CONTRACT
+from tg_vacancy_bot.candidate_catalog import (
+    PROFILE_CONTRACT,
+    classification_matches_direction,
+)
 from tg_vacancy_bot.llm.universal import UniversalDecision
 from tg_vacancy_bot.models import NOT_SPECIFIED, VacancyAnalysis
 from tg_vacancy_bot.telegram.candidate_store import CandidateProfile
@@ -347,7 +350,9 @@ def _match_current(
 ) -> ProfileMatch:
     """Match one selected role, grade and user text filters."""
     if not any(
-        item['direction_id'] == profile.direction_id
+        classification_matches_direction(
+            item['direction_id'], profile.direction_id, item['role_id']
+        )
         and item['role_id'] == profile.role_id
         for item in decision.classifications
     ):

@@ -109,7 +109,12 @@ class CandidateSearch:
         if (
             profile is None
             or self.candidates.get_active_profile(user_id) != profile
-            or profile.version != row['profile_version']
+            or (
+                profile.version != row['profile_version']
+                and not self.candidates.is_ai_direction_migration_version(
+                    profile, row['profile_version']
+                )
+            )
         ):
             return None
         return dict(row), profile
@@ -153,7 +158,12 @@ class CandidateSearch:
         snapshot = run.get('profile_snapshot') or {}
         if action in {'results', 'save'} and (
             snapshot.get('profile_id') != profile.profile_id
-            or snapshot.get('version') != profile.version
+            or (
+                snapshot.get('version') != profile.version
+                and not self.candidates.is_ai_direction_migration_version(
+                    profile, snapshot.get('version')
+                )
+            )
         ):
             return False
         if action == 'cancel' and len(parts) == 3:

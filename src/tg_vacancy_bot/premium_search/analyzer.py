@@ -276,8 +276,7 @@ def adapt_universal(
 ) -> PremiumAnalysis:
     """Keep the complete decision while applying the destination's acceptance rules."""
     from tg_vacancy_bot.llm.universal import (
-        PREVIOUS_PROMPT_VERSION,
-        PROMPT_VERSION,
+        CURRENT_COMPATIBLE_PROMPT_VERSIONS,
         decision_to_dict,
         go_projection_accepted,
     )
@@ -304,10 +303,19 @@ def adapt_universal(
     )
     strength = 'primary' if required_go else 'absent'
     if profile_snapshot is not None:
+        from tg_vacancy_bot.candidate_catalog import classification_matches_direction
         from tg_vacancy_bot.profile_matcher import match_profile
         from tg_vacancy_bot.telegram.candidate_store import CandidateProfile
 
-        profile = CandidateProfile(**profile_snapshot)
+        profile_values = dict(profile_snapshot)
+        if (
+            profile_values.get('direction_id') == 'data_ai'
+            and profile_values.get('specialization_id') == 'ai_engineer'
+            and profile_values.get('role_id') == 'ai_engineer'
+        ):
+            # Queued runs keep immutable pre-migration snapshots.
+            profile_values['direction_id'] = 'ai_engineering'
+        profile = CandidateProfile(**profile_values)
         result = match_profile(decision, profile, source_text=source_text)
         current_profile = profile.preferences.get('profile_contract') == 'catalog-v3'
         matched = (
@@ -315,14 +323,16 @@ def adapt_universal(
             and profile.is_active
             and (
                 not current_profile
-                or decision.prompt_version in {PROMPT_VERSION, PREVIOUS_PROMPT_VERSION}
+                or decision.prompt_version in CURRENT_COMPATIBLE_PROMPT_VERSIONS
             )
         )
         role_confidence = max(
             (
                 item['confidence']
                 for item in decision.classifications
-                if item['direction_id'] == profile.direction_id
+                if classification_matches_direction(
+                    item['direction_id'], profile.direction_id, item['role_id']
+                )
                 and (not current_profile or item['role_id'] == profile.role_id)
             ),
             default=0,

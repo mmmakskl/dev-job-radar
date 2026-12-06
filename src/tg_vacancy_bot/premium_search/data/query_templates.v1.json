@@ -2903,6 +2903,384 @@
         "Документооборот",
         "Розница"
       ]
+    },
+    {
+      "id": "role:ai_engineer",
+      "kind": "role",
+      "role_id": "ai_engineer",
+      "label": "AI Engineer",
+      "main": "\"AI engineer\" вакансии",
+      "ru": "\"инженер искусственного интеллекта\" вакансии",
+      "en": "\"AI engineer\" jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:llm",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "llm",
+      "label": "AI Engineer · llm",
+      "main": "\"AI engineer\" llm вакансии",
+      "ru": "\"инженер искусственного интеллекта\" llm вакансии",
+      "en": "\"AI engineer\" llm jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "llm"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:rag",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "rag",
+      "label": "AI Engineer · rag",
+      "main": "\"AI engineer\" rag вакансии",
+      "ru": "\"инженер искусственного интеллекта\" rag вакансии",
+      "en": "\"AI engineer\" rag jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "rag"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:agents",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "agents",
+      "label": "AI Engineer · agents",
+      "main": "\"AI engineer\" agents вакансии",
+      "ru": "\"инженер искусственного интеллекта\" agents вакансии",
+      "en": "\"AI engineer\" agents jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "agents"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:embeddings",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "embeddings",
+      "label": "AI Engineer · embeddings",
+      "main": "\"AI engineer\" embeddings вакансии",
+      "ru": "\"инженер искусственного интеллекта\" embeddings вакансии",
+      "en": "\"AI engineer\" embeddings jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "embeddings"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:evaluation",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "evaluation",
+      "label": "AI Engineer · evaluation",
+      "main": "\"AI engineer\" evaluation вакансии",
+      "ru": "\"инженер искусственного интеллекта\" evaluation вакансии",
+      "en": "\"AI engineer\" evaluation jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "evaluation"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:langchain",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "langchain",
+      "label": "AI Engineer · langchain",
+      "main": "\"AI engineer\" langchain вакансии",
+      "ru": "\"инженер искусственного интеллекта\" langchain вакансии",
+      "en": "\"AI engineer\" langchain jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "langchain"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:python",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "python",
+      "label": "AI Engineer · python",
+      "main": "\"AI engineer\" python вакансии",
+      "ru": "\"инженер искусственного интеллекта\" python вакансии",
+      "en": "\"AI engineer\" python jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "python"
+      ]
+    },
+    {
+      "id": "stack:ai_engineer:pytorch",
+      "kind": "stack",
+      "role_id": "ai_engineer",
+      "stack_id": "pytorch",
+      "label": "AI Engineer · pytorch",
+      "main": "\"AI engineer\" pytorch вакансии",
+      "ru": "\"инженер искусственного интеллекта\" pytorch вакансии",
+      "en": "\"AI engineer\" pytorch jobs",
+      "synonyms": [
+        "AI engineer",
+        "AI-инженер",
+        "инженер искусственного интеллекта",
+        "pytorch"
+      ]
+    },
+    {
+      "id": "role:applied_ai_engineer",
+      "kind": "role",
+      "role_id": "applied_ai_engineer",
+      "label": "Applied AI Engineer",
+      "main": "\"Applied AI engineer\" вакансии",
+      "ru": "\"прикладной AI-инженер\" вакансии",
+      "en": "\"Applied AI engineer\" jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:llm",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "llm",
+      "label": "Applied AI Engineer · llm",
+      "main": "\"Applied AI engineer\" llm вакансии",
+      "ru": "\"прикладной AI-инженер\" llm вакансии",
+      "en": "\"Applied AI engineer\" llm jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "llm"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:rag",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "rag",
+      "label": "Applied AI Engineer · rag",
+      "main": "\"Applied AI engineer\" rag вакансии",
+      "ru": "\"прикладной AI-инженер\" rag вакансии",
+      "en": "\"Applied AI engineer\" rag jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "rag"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:agents",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "agents",
+      "label": "Applied AI Engineer · agents",
+      "main": "\"Applied AI engineer\" agents вакансии",
+      "ru": "\"прикладной AI-инженер\" agents вакансии",
+      "en": "\"Applied AI engineer\" agents jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "agents"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:embeddings",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "embeddings",
+      "label": "Applied AI Engineer · embeddings",
+      "main": "\"Applied AI engineer\" embeddings вакансии",
+      "ru": "\"прикладной AI-инженер\" embeddings вакансии",
+      "en": "\"Applied AI engineer\" embeddings jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "embeddings"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:evaluation",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "evaluation",
+      "label": "Applied AI Engineer · evaluation",
+      "main": "\"Applied AI engineer\" evaluation вакансии",
+      "ru": "\"прикладной AI-инженер\" evaluation вакансии",
+      "en": "\"Applied AI engineer\" evaluation jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "evaluation"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:langchain",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "langchain",
+      "label": "Applied AI Engineer · langchain",
+      "main": "\"Applied AI engineer\" langchain вакансии",
+      "ru": "\"прикладной AI-инженер\" langchain вакансии",
+      "en": "\"Applied AI engineer\" langchain jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "langchain"
+      ]
+    },
+    {
+      "id": "stack:applied_ai_engineer:python",
+      "kind": "stack",
+      "role_id": "applied_ai_engineer",
+      "stack_id": "python",
+      "label": "Applied AI Engineer · python",
+      "main": "\"Applied AI engineer\" python вакансии",
+      "ru": "\"прикладной AI-инженер\" python вакансии",
+      "en": "\"Applied AI engineer\" python jobs",
+      "synonyms": [
+        "Applied AI engineer",
+        "прикладной AI-инженер",
+        "инженер прикладного искусственного интеллекта",
+        "python"
+      ]
+    },
+    {
+      "id": "role:mlops_engineer",
+      "kind": "role",
+      "role_id": "mlops_engineer",
+      "label": "MLOps Engineer",
+      "main": "\"MLOps engineer\" вакансии",
+      "ru": "\"инженер MLOps\" вакансии",
+      "en": "\"MLOps engineer\" jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer"
+      ]
+    },
+    {
+      "id": "stack:mlops_engineer:mlops",
+      "kind": "stack",
+      "role_id": "mlops_engineer",
+      "stack_id": "mlops",
+      "label": "MLOps Engineer · mlops",
+      "main": "\"MLOps engineer\" mlops вакансии",
+      "ru": "\"инженер MLOps\" mlops вакансии",
+      "en": "\"MLOps engineer\" mlops jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer",
+        "mlops"
+      ]
+    },
+    {
+      "id": "stack:mlops_engineer:python",
+      "kind": "stack",
+      "role_id": "mlops_engineer",
+      "stack_id": "python",
+      "label": "MLOps Engineer · python",
+      "main": "\"MLOps engineer\" python вакансии",
+      "ru": "\"инженер MLOps\" python вакансии",
+      "en": "\"MLOps engineer\" python jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer",
+        "python"
+      ]
+    },
+    {
+      "id": "stack:mlops_engineer:docker",
+      "kind": "stack",
+      "role_id": "mlops_engineer",
+      "stack_id": "docker",
+      "label": "MLOps Engineer · docker",
+      "main": "\"MLOps engineer\" docker вакансии",
+      "ru": "\"инженер MLOps\" docker вакансии",
+      "en": "\"MLOps engineer\" docker jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer",
+        "docker"
+      ]
+    },
+    {
+      "id": "stack:mlops_engineer:kubernetes",
+      "kind": "stack",
+      "role_id": "mlops_engineer",
+      "stack_id": "kubernetes",
+      "label": "MLOps Engineer · kubernetes",
+      "main": "\"MLOps engineer\" kubernetes вакансии",
+      "ru": "\"инженер MLOps\" kubernetes вакансии",
+      "en": "\"MLOps engineer\" kubernetes jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer",
+        "kubernetes"
+      ]
+    },
+    {
+      "id": "stack:mlops_engineer:mlflow",
+      "kind": "stack",
+      "role_id": "mlops_engineer",
+      "stack_id": "mlflow",
+      "label": "MLOps Engineer · mlflow",
+      "main": "\"MLOps engineer\" mlflow вакансии",
+      "ru": "\"инженер MLOps\" mlflow вакансии",
+      "en": "\"MLOps engineer\" mlflow jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer",
+        "mlflow"
+      ]
+    },
+    {
+      "id": "stack:mlops_engineer:airflow",
+      "kind": "stack",
+      "role_id": "mlops_engineer",
+      "stack_id": "airflow",
+      "label": "MLOps Engineer · airflow",
+      "main": "\"MLOps engineer\" airflow вакансии",
+      "ru": "\"инженер MLOps\" airflow вакансии",
+      "en": "\"MLOps engineer\" airflow jobs",
+      "synonyms": [
+        "MLOps engineer",
+        "инженер MLOps",
+        "ML operations engineer",
+        "airflow"
+      ]
     }
   ]
 }

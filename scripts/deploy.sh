@@ -27,6 +27,29 @@ rollback() {
     fi
     if [[ "${services_changed}" == "1" ]] \
         && docker image inspect "${PREVIOUS_IMAGE}" >/dev/null 2>&1; then
+        # The previous release cannot interpret migrated AI profiles or v8
+        # decisions. Quiesce every writer before checking the shared database.
+        if ! docker compose --profile candidate stop bot admin candidate-bot; then
+            echo "ERROR: could not stop database writers; automatic rollback aborted." >&2
+            exit "${exit_code}"
+        fi
+        # Check the previous image, so later rollbacks between releases that
+        # understand AI profiles and v8 decisions remain available.
+        if ! docker run --rm --entrypoint python "${PREVIOUS_IMAGE}" -c '
+from tg_vacancy_bot.candidate_catalog import FULL_CATALOG
+from tg_vacancy_bot.llm.universal import CURRENT_COMPATIBLE_PROMPT_VERSIONS
+roles = {(d["id"], r["id"]) for d in FULL_CATALOG["directions"] for s in d["specializations"] for r in s["roles"]}
+assert ("ai_engineering", "ai_engineer") in roles
+assert ("ai_engineering", "applied_ai_engineer") in roles
+assert ("data_ai", "mlops_engineer") in roles
+assert "catalog-classifier.v8" in CURRENT_COMPATIBLE_PROMPT_VERSIONS
+' >/dev/null 2>&1; then
+            if ! docker compose run --rm --no-deps bot \
+                python scripts/check_ai_rollback.py /app/data/candidate_bot.sqlite3; then
+                echo "ERROR: candidate data may be incompatible with the previous image; automatic rollback aborted. Preserve data and follow the recovery instructions in docs/deployment.md." >&2
+                exit "${exit_code}"
+            fi
+        fi
         docker tag "${PREVIOUS_IMAGE}" "${IMAGE_NAME}"
         if ! docker compose --profile candidate up -d --no-build --remove-orphans; then
             echo "ERROR: rollback could not restart the previous image." >&2
@@ -118,8 +141,16 @@ if session.suffix != ".session":
 assert session.is_file(), "Telegram session missing; authorize before deploy"
 '
 
-echo "Starting bot service..."
+# Do not overlap the previous classifier with a new classifier while it can
+# write the shared registry. A failed stop may already have stopped a subset.
 services_changed=1
+echo "Stopping previous database writers..."
+if ! docker compose --profile candidate stop bot admin candidate-bot; then
+    echo "ERROR: could not stop all previous database writers." >&2
+    exit 1
+fi
+
+echo "Starting bot service..."
 if ! docker compose --profile candidate up -d --no-build --remove-orphans; then
     echo "ERROR: Docker Compose could not start the services." >&2
     docker compose ps -a || true
