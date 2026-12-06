@@ -8,7 +8,9 @@ from pathlib import Path
 from tg_vacancy_bot.paths import resolve_candidate_bot_db_path
 
 CATALOG_PATH = Path(__file__).parent / 'data' / 'it_roles.v1.json'
-_EXPLICIT_AI_ENABLED = os.getenv('AI_ENGINEERING_ENABLED', '').strip().casefold() in {
+_EXPLICIT_AI_ENABLED = os.getenv(
+    'AI_ENGINEERING_ENABLED', 'true'
+).strip().casefold() in {
     '1',
     'true',
     'yes',
