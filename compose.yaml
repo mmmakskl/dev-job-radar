@@ -68,6 +68,7 @@ services:
     networks:
       default:
       proxy_internal:
+        ipv4_address: 172.30.42.3
         aliases:
           - admin-proxy-internal
     healthcheck:

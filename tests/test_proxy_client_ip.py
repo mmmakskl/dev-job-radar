@@ -1,5 +1,6 @@
 """The login throttles use Uvicorn's trusted proxy boundary."""
 
+import ipaddress
 import re
 from pathlib import Path
 
@@ -116,3 +117,19 @@ def test_proxy_configuration_uses_exact_caddy_peer_and_overwrites_client_header(
     assert f'ipv4_address: {PROXY_IP}' in compose
     assert 'reverse_proxy admin-proxy-internal:8080' in caddy
     assert 'header_up X-Forwarded-For {remote_host}' in caddy
+
+
+def test_admin_and_proxy_reserve_distinct_addresses_on_internal_network():
+    compose = COMPOSE.read_text()
+    admin = compose.split('\n  admin:', 1)[1].split('\n  proxy:', 1)[0]
+    proxy = compose.split('\n  proxy:', 1)[1].split('\n  candidate-bot:', 1)[0]
+    subnet = ipaddress.ip_network(re.search(r'subnet: ([0-9./]+)', compose).group(1))
+    admin_ip = ipaddress.ip_address(
+        re.search(r'ipv4_address: ([0-9.]+)', admin).group(1)
+    )
+    proxy_ip = ipaddress.ip_address(
+        re.search(r'ipv4_address: ([0-9.]+)', proxy).group(1)
+    )
+    assert admin_ip in subnet and proxy_ip in subnet
+    assert admin_ip != proxy_ip
+    assert str(proxy_ip) == _trusted_proxy()
