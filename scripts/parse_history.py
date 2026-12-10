@@ -7,6 +7,7 @@
 import asyncio
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import logging
 import os
 import sqlite3
@@ -37,6 +38,7 @@ from tg_vacancy_bot.telegram.links import (
     get_message_link,
 )
 from tg_vacancy_bot.telegram.candidate_notifier import build_candidate_notifier
+from tg_vacancy_bot.telegram.delivery_gate import recovery_session, set_delivery_hold
 
 # Настройка логирования
 configure_logging(
@@ -86,7 +88,18 @@ async def parse_history(
         path=config.STATE_FILE_PATH,
         ttl_days=config.TEXT_HASH_TTL_DAYS,
     )
-    dedupe_state.exported_links.update(await get_existing_links())
+    try:
+        dedupe_state.exported_links.update(await get_existing_links())
+    except Exception:
+        logging.warning(
+            'Legacy Google Sheets snapshot unavailable; continuing degraded'
+        )
+        try:
+            TelemetryStore(config.DATA_DIR).record(
+                'sheets_legacy_read_failed', component='google_sheets'
+            )
+        except Exception as error:
+            logging.error('Sheets startup telemetry failed: %s', type(error).__name__)
     processor = VacancyProcessor(
         keyword_filter=(
             (lambda text: contains_keywords(text, config.KEYWORD_FILTER))
@@ -106,6 +119,19 @@ async def parse_history(
         ),
     )
 
+    processor.start_sheet_projection(maxsize=config.LIVE_QUEUE_MAXSIZE)
+    try:
+        return await _parse_history_messages(telegram, processor, since, until)
+    finally:
+        await processor.stop_sheet_projection()
+
+
+async def _parse_history_messages(
+    telegram: TelegramClient,
+    processor: VacancyProcessor,
+    since: datetime | None,
+    until: datetime | None,
+) -> dict[str, int]:
     logging.info(
         "Telegram card publishing for history: %s",
         "enabled" if processor.notify_vacancy is not None else "disabled",
@@ -354,10 +380,22 @@ async def main() -> None:
     since, until = parse_boundary(args.since), parse_boundary(args.until)
     if since and until and since >= until:
         parser.error('--since must precede --until')
+    recovery_locks = ExitStack()
+    asyncio.current_task().add_done_callback(lambda _: recovery_locks.close())
     if args.hold_delivery:
         hold = Path(config.DATA_DIR) / 'candidate-delivery.hold'
-        hold.parent.mkdir(parents=True, exist_ok=True)
-        hold.touch(exist_ok=True)
+        recovery_locks.enter_context(recovery_session(hold, exclusive=True))
+        task = asyncio.create_task(asyncio.to_thread(set_delivery_hold, hold))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+            task.result()
+            raise
     try:
         counts = await (
             backfill_registry_history(since, until)

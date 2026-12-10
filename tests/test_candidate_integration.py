@@ -1,6 +1,10 @@
 """Offline integration checks with local SQLite and mocked Bot API responses."""
 
 import asyncio
+import sqlite3
+import time
+from contextlib import contextmanager
+from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -73,6 +77,137 @@ def worker(api, registry, **kwargs):
         enabled=True,
         **kwargs,
     )
+
+
+def test_delivery_first_match_scan_is_bounded(tmp_path, monkeypatch):
+    _, registry, _, _ = setup(tmp_path)
+    runner = worker(FakeBotApi(), registry)
+    original = registry.list_personal_matches
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(registry, 'list_personal_matches', record)
+    asyncio.run(runner.tick(NOW))
+    assert calls
+    assert calls[0]['pending_only'] is True
+    assert 1 <= calls[0]['limit'] <= 100
+    assert 1 <= calls[0]['match_batch_limit'] <= 100
+
+
+def test_delivery_store_wait_does_not_block_worker_event_loop(tmp_path, monkeypatch):
+    _, registry, _, _ = setup(tmp_path)
+    runner = worker(FakeBotApi(), registry)
+    original = runner.store.excluded_keys
+
+    def slow_excluded(user_id, now):
+        time.sleep(0.05)
+        return original(user_id, now)
+
+    monkeypatch.setattr(runner.store, 'excluded_keys', slow_excluded)
+
+    async def scenario():
+        task = asyncio.create_task(runner.tick(NOW))
+        await asyncio.sleep(0.01)
+        responsive = not task.done()
+        await task
+        return responsive
+
+    assert asyncio.run(scenario())
+
+
+def test_delivery_busy_transaction_rolls_back_then_sends_once(tmp_path, monkeypatch):
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    api = FakeBotApi()
+    runner = worker(api, registry)
+
+    @contextmanager
+    def short_timeout_connection():
+        connection = sqlite3.connect(registry.path, timeout=0.02)
+        connection.row_factory = sqlite3.Row
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(runner.store, 'connect', short_timeout_connection)
+    blocker = sqlite3.connect(registry.path)
+    blocker.execute('BEGIN IMMEDIATE')
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            asyncio.run(runner.tick(NOW))
+        assert api.messages == []
+    finally:
+        blocker.rollback()
+        blocker.close()
+    asyncio.run(runner.tick(NOW))
+    asyncio.run(runner.tick(NOW))
+    assert len(api.messages) == 1
+    assert states(runner.store) == {'jobs_1': 'sent'}
+
+
+def test_cancel_during_sending_transition_marks_unknown_without_sending(
+    tmp_path, monkeypatch
+):
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    api = FakeBotApi()
+    runner = worker(api, registry)
+    started, release = Event(), Event()
+    original = runner.store.transition
+
+    def delayed_transition(token, before, after, **kwargs):
+        if before == 'reserved' and after == 'sending':
+            started.set()
+            assert release.wait(timeout=2)
+        return original(token, before, after, **kwargs)
+
+    monkeypatch.setattr(runner.store, 'transition', delayed_transition)
+
+    async def scenario():
+        task = asyncio.create_task(runner.tick(NOW))
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert api.messages == []
+    assert states(runner.store) == {'jobs_1': 'unknown'}
+
+
+def test_cancel_during_reservation_releases_unstarted_page(tmp_path, monkeypatch):
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    runner = worker(FakeBotApi(), registry)
+    started, release = Event(), Event()
+    original = runner.store.reserve
+
+    def delayed_reserve(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=2)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runner.store, 'reserve', delayed_reserve)
+
+    async def scenario():
+        task = asyncio.create_task(runner.tick(NOW))
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert states(runner.store) == {'jobs_1': 'pending'}
 
 
 def states(store):
@@ -940,3 +1075,150 @@ def test_delivery_poll_interval_and_shutdown(monkeypatch):
         assert delays == [5]
 
     asyncio.run(scenario())
+
+
+def test_hold_created_during_tick_blocks_delivery(tmp_path, monkeypatch):
+    from tg_vacancy_bot.telegram.delivery_gate import set_delivery_hold
+
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    api = FakeBotApi()
+    hold = tmp_path / 'candidate-delivery.hold'
+    runner = worker(api, registry, hold_path=str(hold))
+    original = runner.store.excluded_keys
+
+    def set_hold_after_initial_check(*args):
+        result = original(*args)
+        set_delivery_hold(hold)
+        return result
+
+    monkeypatch.setattr(runner.store, 'excluded_keys', set_hold_after_initial_check)
+    asyncio.run(runner.tick(NOW))
+    assert api.messages == []
+
+
+def test_cancelled_send_keeps_hold_barrier_until_request_settles(tmp_path):
+    from tg_vacancy_bot.telegram.delivery_gate import set_delivery_hold
+
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    api = FakeBotApi()
+    hold = tmp_path / 'candidate-delivery.hold'
+    runner = worker(api, registry, hold_path=str(hold))
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_send(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return {'message_id': 1}
+
+        api.send_message = delayed_send
+        sending = asyncio.create_task(runner.tick(NOW))
+        await started.wait()
+        sending.cancel()
+        establishing_hold = asyncio.create_task(
+            asyncio.to_thread(set_delivery_hold, hold)
+        )
+        try:
+            await asyncio.sleep(0.02)
+            sending.cancel()
+            await asyncio.sleep(0.03)
+            assert not establishing_hold.done()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await sending
+            await establishing_hold
+
+    asyncio.run(scenario())
+
+
+def test_new_hold_during_history_prevents_stale_reconciliation_send(
+    tmp_path, monkeypatch
+):
+    from tg_vacancy_bot.telegram.delivery_gate import hold_generation, set_delivery_hold
+
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    hold = tmp_path / 'candidate-delivery.hold'
+    set_delivery_hold(hold)
+    generation = hold_generation(hold)
+    api = FakeBotApi()
+    runner = worker(api, registry, hold_path=str(hold))
+    original = runner.store.excluded_keys
+
+    def newer_hold(*args):
+        result = original(*args)
+        set_delivery_hold(hold)
+        return result
+
+    monkeypatch.setattr(runner.store, 'excluded_keys', newer_hold)
+    asyncio.run(runner.deliver_history(NOW, hold_generation=generation))
+    assert api.messages == []
+
+
+def test_history_rejection_is_reported_and_left_pending(tmp_path):
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    api = FakeBotApi()
+    api.send_message = AsyncMock(side_effect=BotApiRejected('rejected'))
+    runner = worker(api, registry)
+    counts = asyncio.run(runner.deliver_history(NOW))
+    assert counts['rejected'] == 1
+    assert states(runner.store) == {'jobs_1': 'pending'}
+
+
+@pytest.mark.parametrize('phase', ['reserve', 'begin_sending', 'finish'])
+def test_double_cancel_waits_for_delivery_transaction(tmp_path, monkeypatch, phase):
+    _, registry, _, decision = setup(tmp_path)
+    ingest(registry, decision)
+    registry.list_personal_matches(1)
+    api = FakeBotApi()
+    runner = worker(api, registry)
+    started, release = Event(), Event()
+    original_reserve = runner.store.reserve
+    original_transition = runner.store.transition
+
+    def delayed_reserve(*args, **kwargs):
+        if phase == 'reserve':
+            started.set()
+            assert release.wait(2)
+        return original_reserve(*args, **kwargs)
+
+    def delayed_transition(token, before, after, **kwargs):
+        if (
+            phase == 'begin_sending' and before == 'reserved' and after == 'sending'
+        ) or (phase == 'finish' and before == 'sending' and after == 'sent'):
+            started.set()
+            assert release.wait(2)
+        return original_transition(token, before, after, **kwargs)
+
+    monkeypatch.setattr(runner.store, 'reserve', delayed_reserve)
+    monkeypatch.setattr(runner.store, 'transition', delayed_transition)
+
+    async def scenario():
+        task = asyncio.create_task(runner.tick(NOW))
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0.03)
+        still_waiting = not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert still_waiting
+
+    asyncio.run(scenario())
+    assert states(runner.store) == {
+        'jobs_1': {'reserve': 'pending', 'begin_sending': 'unknown', 'finish': 'sent'}[
+            phase
+        ]
+    }

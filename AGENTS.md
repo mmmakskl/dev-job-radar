@@ -1,43 +1,102 @@
-# Repository Guidelines
+\# [AGENTS.md](http://AGENTS.md) — Repository Guidelines & Agent Rules
 
-## Project Structure & Module Organization
+\## 1. Project Overview & Architecture
 
-This Python application collects Go vacancies from Telegram. Application modules live under `src/tg_vacancy_bot/`: configuration, structured vacancy models and normalization, the shared pipeline, append-only JSONL deduplication state, Telegram links, strict Mistral schemas/prompts, and two-sheet Google Sheets storage. Executable entry points live under `scripts/`: `run_live.py`, `parse_history.py`, `auth.py`, and `discover_channels.py`. `scripts/test_userbot.py` is an interactive connectivity smoke test, not an automated suite. Generated JSON, spreadsheets, session files, caches, and `venv/` are not source.
+\*\*Dev Job Radar\*\* collects job posts from Telegram channels, classifies and deduplicates them via Mistral into a shared SQLite registry, and delivers personalized feeds via a Telegram Candidate Bot, a Next.js Mini App, and an Admin Panel. Confirmed Go vacancies can also be exported to Google Sheets.
 
-## Setup, Run, and Validation Commands
+\### Directory Layout
 
-Create and activate an isolated environment, then install dependencies:
+\- `src/tg_vacancy_bot/` — Core Python 3.12 application (pipeline, shared SQLite registry, candidate matching, delivery worker, FastAPI admin/candidate APIs, Google Sheets export).
+
+\- `scripts/` — CLI entry points (`run_[live.py](http://live.py)`, `parse_[history.py](http://history.py)`, [`auth.py`](http://auth.py), `discover_[channels.py](http://channels.py)`, `reanalyze_ai_[history.py](http://history.py)`, `prune_[registry.py](http://registry.py)`). `scripts/test_[userbot.py](http://userbot.py)` is an interactive connectivity smoke test, not an automated test.
+
+\- `web/` — Next.js 22 frontend for the Admin Panel and Candidate Mini App.
+
+\- `tests/` — Offline pytest test suite (`test_<module>.py`).
+
+\- `docs/` — Architecture decisions, operational guides, and historical plans.
+
+\- `deploy/` — Caddy reverse proxy and systemd configurations.
+
+\- \*\*Non-source (do not commit):\*\* `venv/`, `data/`, `.env`, `credentials.json`, `secrets/`, `*.session`, `web/out/`, caches.
+
+\### Mandatory Architectural Context
+
+\- Before implementing Candidate Bot features involving candidate profiles, vacancy tracks, source integration, or the shared vacancy registry, \*\*read `docs/CANDIDATE_BOT_MULTIDIRECTION_[PLAN.md](http://PLAN.md)` first\*\* and follow its accepted decisions and invariants. If an approved architectural decision changes, update that document before changing code.
+
+\---
+
+\## 2. Strict Security & Operational Boundaries
+
+\- \*\*Secrets & Privacy:\*\* NEVER read, print to logs, index, or commit `.env`, `credentials.json`, `secrets/*`, `*.session`, API keys, chat IDs, or exported user/vacancy data. Keep all file operations strictly inside the repository workspace.
+
+\- \*\*Destructive Actions:\*\* NEVER execute `git commit`, `git push --force`, `rm -rf`, `DROP`, or `DELETE` without explicit human confirmation.
+
+\- \*\*External Scripts:\*\* NEVER run unverified external shell commands (`curl | bash`, `eval`) without manual inspection.
+
+\- \*\*Telegram Session Lock:\*\* NEVER run `make auth`, `make history`, and `make run` concurrently against the same Telegram `.session` file.
+
+\- \*\*Database Safety:\*\*
+
+  \- All schema migrations must be reversible (`up`/`down`) and avoid long-running table locks.
+
+  \- Operational scripts (`scripts/reanalyze_ai_[history.py](http://history.py)`, `scripts/prune_[registry.py](http://registry.py)`) default to dry-run. Never pass `--apply` without stopping registry writers/delivery workers, creating a SQLite backup, and setting `candidate-delivery.hold` in `DATA_DIR`.
+
+\---
+
+\## 3. Setup, Run & Validation Commands
 
 ```bash
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+
+make init               # Create venv, install runtime + dev deps, init .env and data/
+
+make auth               # Authorize Telegram userbot via QR code
+
+make channels           # Discover accessible Telegram channels
+
+make run                # Run live collector
+
+make candidate-bot      # Run Candidate Bot & delivery worker
 ```
 
-Copy `.env.example` to `.env` and configure Telegram, Mistral, and Google Sheets. Use `make auth` for QR authorization, `make run` for live monitoring, `make history` for the previous week's messages, or `make channels` for discovery. Direct script execution requires `PYTHONPATH=src`. Use `PYTHONPATH=src python -m compileall -q src scripts` as a syntax check. `scripts/test_userbot.py` contacts Telegram and requires a valid session; do not use it as an offline CI test.
+### Mandatory Pre-Submission Checks
 
-## Coding Style & Naming Conventions
+Run all relevant checks before considering a task complete:
 
-Follow PEP 8 with four-space indentation. Use `snake_case` for functions and variables, `UPPER_SNAKE_CASE` for configuration constants, and descriptive module names. Keep network workflows asynchronous and move blocking SDK calls into `asyncio.to_thread`, as in `spreadsheet.py`. Add type hints to public helpers and concise docstrings where behavior is not obvious. Ruff and Black are configured through `make lint` and `make format-check`; keep imports grouped and changes compatible with those checks.
+Bash
 
-## Testing Guidelines
+```shell
+make check              # Python syntax check (compileall) + offline pytest suite
+make lint               # Ruff linter
+make format-check       # Black formatting check
+make security           # Audit runtime dependencies
+make web-check          # Next.js typecheck, unit tests, and build (if web/ was touched)
+npm --prefix web run test:e2e  # Playwright E2E tests (when UI flows change)
 
-Automated tests use `pytest` and live under `tests/`, named `test_<module>.py`. Run them with `make test`. New logic should include isolated tests and mock Telegram, LLM, and Google APIs. Never make live API access a requirement for ordinary tests. Before submitting, run `make check`, `make test`, and any relevant smoke script in a non-production account.
+```
 
-## Documentation Maintenance
+*Note: Direct script execution requires* `PYTHONPATH=src`*. Never require live Telegram, Mistral, or Google API access in ordinary* `tests/`*.*
 
-Update `README.md` as part of every substantial project change so that the documentation does not fall behind the actual state of the repository. Keep setup instructions, configuration variables, Make targets and run commands, architecture descriptions, and user-visible behavior consistent with the implementation. Treat the documentation update as part of completing the change, not as optional follow-up work. Small internal changes that do not affect documented behavior do not require a README update.
+## 4. Coding Style, Performance & Domain Invariants
 
-Before implementing Candidate Bot features involving candidate profiles, vacancy
-tracks, source integration, or the shared vacancy registry, read
-`docs/CANDIDATE_BOT_MULTIDIRECTION_PLAN.md` and follow its accepted decisions
-and invariants. Update that plan first if an approved architectural decision
-changes.
+- **Python Style:** Follow PEP 8 (4-space indentation), `snake_case` for functions/variables, `UPPER_SNAKE_CASE` for constants. Add type hints to public helpers and concise docstrings where logic is non-obvious. Keep imports grouped per Ruff/Black rules.
+- **Async & Concurrency:** Keep network workflows asynchronous (`asyncio`), move blocking SDK calls into `[asyncio.to](http://asyncio.to)_thread`, and guard against race conditions and stale requests (cancel or ignore outdated tasks when context changes).
+- **Database & SQLite Performance:**
+  - Inspect query execution plans (`EXPLAIN QUERY PLAN` / `EXPLAIN ANALYZE`) for feed and matching queries.
+  - Eliminate N+1 queries and ensure composite indexes cover active filter and sort columns.
+- **Domain Invariants:**
+  - Missing source text must be displayed as unavailable — never fabricate or hallucinate vacancy descriptions.
+  - Unspecified candidate filter values must not exclude a vacancy.
+  - Respect `MISTRAL_DAILY_LIMIT` and stop gracefully with partial results on quota exhaustion.
 
-## Commit & Pull Request Guidelines
+## 5. Frontend & State Switching UX (`web/`)
 
-Git history is unavailable in this checkout, so use short, imperative commit subjects such as `Add retry handling for Mistral`. Keep commits focused. Pull requests should explain the behavior change, list validation performed, note configuration changes, and link an issue when applicable. Include redacted logs or screenshots only when they clarify runtime behavior.
+- **Profile Switching Isolation:** When a user switches the active candidate profile, immediately invalidate or isolate cached feed state by `profile_id`.
+- **No Stale Data Leak:** NEVER display vacancies from a previous profile under the newly selected profile. While the new profile's matches are recalculating or loading, return an empty list with an explicit `updating` status and render a visible loading/updating indicator in the UI.
 
-## Security & Configuration
+## 6. Testing & Documentation Rules
 
-Never commit `.env`, `credentials.json`, `*.session`, API keys, chat identifiers, or exported vacancy data. Use placeholders in examples, redact logs, and rotate any credential that is accidentally exposed.
+- **Failure-First Testing (TDD):** Write failing tests reproducing the bug or covering failure paths (race conditions, timeouts, empty/stale states, quota limits) before writing the fix.
+- **No Test Tampering:** If an existing test fails after your changes, NEVER silently alter test assertions just to make it pass. Verify whether it is a regression in code or an intentional contract change.
+- **Documentation Maintenance:** Update [`README.md`](http://README.md) as part of every substantial change (setup, env vars, Make targets, architecture, or user-visible behavior). Small internal refactors do not require [`README.md`](http://README.md) edits.
+- **Git & PR Hygiene:** Use short, imperative commit subjects (e.g., `Add profile_id isolation to candidate feed`). PR descriptions must summarize behavior changes, list executed validation commands, and note any `.env` or operational changes.

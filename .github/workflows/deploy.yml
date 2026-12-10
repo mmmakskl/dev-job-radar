@@ -72,6 +72,24 @@ jobs:
       - name: Test bridge activation and rollback
         run: RUN_BRIDGE_DOCKER_TEST=1 BRIDGE_DOCKER_IMAGE=dev-job-radar-bot:latest venv/bin/python -m pytest -q tests/test_bridge_container.py
 
+      - name: Package verified image
+        run: |
+          set -Eeuo pipefail
+          mkdir -p release-image
+          docker image inspect --format '{{.Id}}' dev-job-radar-bot:latest > release-image/expected_image_id
+          grep -Eq '^sha256:[0-9a-f]{64}$' release-image/expected_image_id
+          docker save -o release-image/dev-job-radar-bot.tar dev-job-radar-bot:latest
+          (cd release-image && sha256sum dev-job-radar-bot.tar > dev-job-radar-bot.tar.sha256)
+
+      - name: Upload verified image
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-image-${{ github.sha }}
+          path: release-image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   deploy:
     needs: checks
     if: github.ref == 'refs/heads/master'
@@ -80,11 +98,25 @@ jobs:
     environment: production
 
     steps:
-      - name: Check out deployment source
-        uses: actions/checkout@v4
+      - name: Download verified image
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-image-${{ github.sha }}
+          path: release-image
 
-      - name: Build verified deploy image
-        run: docker build --platform linux/amd64 --label org.opencontainers.image.revision="${GITHUB_SHA}" --tag dev-job-radar-bot:latest .
+      - name: Verify and load image
+        id: image
+        run: |
+          set -Eeuo pipefail
+          (cd release-image && sha256sum -c dev-job-radar-bot.tar.sha256)
+          expected_image_id="$(cat release-image/expected_image_id)"
+          [[ "${expected_image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker load -i release-image/dev-job-radar-bot.tar
+          loaded_image_id="$(docker image inspect --format '{{.Id}}' dev-job-radar-bot:latest)"
+          [[ "${loaded_image_id}" == "${expected_image_id}" ]]
+          image_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' dev-job-radar-bot:latest)"
+          [[ "${image_revision}" == "${GITHUB_SHA}" ]]
+          echo "image_id=${loaded_image_id}" >> "${GITHUB_OUTPUT}"
 
       - name: Configure SSH
         env:
@@ -102,6 +134,7 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          EXPECTED_IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -Eeuo pipefail
           [[ -n "${VPS_HOST}" && "${VPS_USER}" == "deploy" ]] || {
@@ -125,6 +158,18 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="${HOME}/.ssh/known_hosts" \
             "${VPS_USER}@${VPS_HOST}" 'docker load'
+          remote_image_id="$(ssh \
+            -i "${HOME}/.ssh/deploy_key" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="${HOME}/.ssh/known_hosts" \
+            "${VPS_USER}@${VPS_HOST}" \
+            'docker image inspect --format "{{.Id}}" dev-job-radar-bot:latest')"
+          [[ "${remote_image_id}" == "${EXPECTED_IMAGE_ID}" ]] || {
+            echo 'ERROR: transferred image digest does not match verified image' >&2
+            exit 1
+          }
           echo 'Running VPS deployment script...'
           ssh \
             -i "${HOME}/.ssh/deploy_key" \

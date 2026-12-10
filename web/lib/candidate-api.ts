@@ -71,6 +71,15 @@ export type ProfilePayload = {
 };
 
 export type FeedFilters = { formats: string[]; geography: string[]; vacancyLanguages: string[] };
+export type CandidateFeed = {
+  profile_id?: string | null;
+  profile_version?: number | null;
+  state?: 'ready' | 'updating';
+  items: CandidateVacancy[];
+  total: number;
+  offset?: number;
+  limit?: number;
+};
 
 export class CandidateApi {
   constructor(private readonly initData: string, private readonly csrfToken = '') {}
@@ -101,7 +110,7 @@ export class CandidateApi {
     filters?.formats.forEach(value => params.append('formats', value));
     filters?.geography.forEach(value => params.append('geography', value));
     filters?.vacancyLanguages.forEach(value => params.append('vacancy_languages', value));
-    return this.request<{ items: CandidateVacancy[]; total: number }>(`/feed?${params}`);
+    return this.request<CandidateFeed>(`/feed?${params}`);
   }
   feedSettings() { return this.request<{ older_days: number; max_older_days: number }>('/feed/settings'); }
   setOlderDays(older_days: number) { return this.request<{ older_days: number; max_older_days: number }>('/feed/settings', { method: 'PUT', body: JSON.stringify({ older_days }) }); }

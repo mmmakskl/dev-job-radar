@@ -592,6 +592,7 @@ class VacancyRegistry:
         pending_only: bool = False,
         limit: int | None = None,
         offset: int = 0,
+        match_batch_limit: int | None = None,
     ) -> list[RegistryMatch]:
         """Owner-scoped confirmed matches, recomputed locally after profile edits.
 
@@ -635,6 +636,9 @@ class VacancyRegistry:
                 marks = ','.join('?' for _ in vacancy_ids)
                 missing_query += f' AND v.vacancy_id IN ({marks})'
                 missing_parameters.extend(sorted(vacancy_ids))
+            if match_batch_limit is not None:
+                missing_query += ' LIMIT ?'
+                missing_parameters.append(max(0, match_batch_limit))
             missing = c.execute(missing_query, missing_parameters).fetchall()
             for row in missing:
                 if current_contract and (
@@ -741,6 +745,125 @@ class VacancyRegistry:
                 )
             )
         return result
+
+    def personal_matching_complete(
+        self, telegram_user_id: int, profile_id: str, profile_version: int
+    ) -> bool:
+        """Check whether every eligible analysis has a current match cache row."""
+        profile = self.candidates.get_active_profile(telegram_user_id)
+        if not profile or (profile.profile_id, profile.version) != (
+            profile_id,
+            profile_version,
+        ):
+            return False
+        query = '''SELECT 1 FROM registry_vacancies v
+            JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
+            WHERE v.eligible_at IS NOT NULL AND a.decision_json IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM registry_profile_matches m
+                WHERE m.analysis_id=a.analysis_id AND m.profile_id=?
+                  AND m.profile_version=? AND m.matcher_version=?)'''
+        parameters: list[object] = [profile_id, profile_version, MATCHER_VERSION]
+        if profile.preferences.get('profile_contract') == PROFILE_CONTRACT:
+            query += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
+            parameters.extend((*CURRENT_COMPATIBLE_PROMPT_VERSIONS, ''))
+        query += ' LIMIT 1'
+        with self._connect() as connection:
+            return connection.execute(query, parameters).fetchone() is None
+
+    def personal_feed_page(
+        self,
+        profile: CandidateProfile,
+        *,
+        bucket: str,
+        filters: dict,
+        now: datetime,
+        older_days: int,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[RegistryMatch], int]:
+        """Count and page confirmed current-version matches after feed filters."""
+        from tg_vacancy_bot.profile_matcher import match_candidate_filters
+
+        def published_epoch(value: str | None) -> float | None:
+            parsed = CandidateStore._trusted_published_datetime(value)
+            return parsed.timestamp() if parsed is not None else None
+
+        def filter_match(payload: str) -> int:
+            try:
+                analysis = decision_from_payload(json.loads(payload)).analysis
+                return int(
+                    match_candidate_filters(analysis, filters).status != 'no_match'
+                )
+            except (InvalidAnalysisResultError, ValueError, TypeError):
+                return 0
+
+        # Keep vacancies outermost: the existing match index supports a full
+        # key lookup per vacancy; the reverse join scans vacancies per match.
+        where = ''' FROM registry_vacancies v
+            CROSS JOIN registry_analyses a
+            CROSS JOIN registry_profile_matches m
+            LEFT JOIN vacancies card ON card.vacancy_id=v.vacancy_id
+            WHERE a.analysis_id=v.latest_analysis_id AND m.analysis_id=a.analysis_id
+              AND m.profile_id=? AND m.profile_version=? AND m.matcher_version=?
+              AND m.status='match' AND v.eligible_at IS NOT NULL
+              AND a.decision_json IS NOT NULL'''
+        parameters: list[object] = [
+            profile.profile_id,
+            profile.version,
+            MATCHER_VERSION,
+        ]
+        if profile.preferences.get('profile_contract') == PROFILE_CONTRACT:
+            where += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL'
+            parameters.extend(CURRENT_COMPATIBLE_PROMPT_VERSIONS)
+        if bucket == 'undated':
+            where += ' AND candidate_published_epoch(v.published_at) IS NULL'
+        elif bucket in {'new', 'older'}:
+            from datetime import timedelta
+
+            recent = (now - timedelta(hours=24)).timestamp()
+            if bucket == 'new':
+                where += (
+                    ' AND candidate_published_epoch(v.published_at) BETWEEN ? AND ?'
+                )
+                parameters.extend((recent, now.timestamp()))
+            else:
+                where += ' AND candidate_published_epoch(v.published_at)>=? AND candidate_published_epoch(v.published_at)<?'
+                parameters.extend(
+                    ((now - timedelta(days=older_days)).timestamp(), recent)
+                )
+        if any(
+            filters.get(key) for key in ('formats', 'geography', 'vacancy_languages')
+        ):
+            where += ' AND candidate_filter_match(a.decision_json)=1'
+        with self._connect() as connection:
+            connection.create_function('candidate_published_epoch', 1, published_epoch)
+            connection.create_function('candidate_filter_match', 1, filter_match)
+            total = int(
+                connection.execute('SELECT COUNT(*)' + where, parameters).fetchone()[0]
+            )
+            rows = connection.execute(
+                '''SELECT v.*,a.decision_json,a.reason_code,a.raw_text,a.prompt_version,
+                    card.callback_key,m.evidence_json'''
+                + where
+                + ' ORDER BY COALESCE(v.published_at,v.discovered_at) DESC,v.vacancy_id LIMIT ? OFFSET ?',
+                [*parameters, limit, offset],
+            ).fetchall()
+        matches = []
+        for row in rows:
+            decision = decision_from_payload(json.loads(row['decision_json']))
+            matches.append(
+                RegistryMatch(
+                    row['vacancy_id'],
+                    decision.analysis,
+                    decision,
+                    row['published_at'],
+                    row['post_link'],
+                    row['eligible_at'],
+                    (profile,),
+                    row['callback_key'] or callback_key_for(row['vacancy_id']),
+                )
+            )
+        return matches, total
 
     def count_personal_matches(self, telegram_user_id: int) -> int:
         """Count the active profile's confirmed matches without loading cards."""

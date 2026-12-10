@@ -53,7 +53,7 @@ services:
     depends_on:
       data-init:
         condition: service_completed_successfully
-    command: ["python", "-m", "uvicorn", "tg_vacancy_bot.admin.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    command: ["python", "-m", "uvicorn", "tg_vacancy_bot.admin.api:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips=172.30.42.2"]
     env_file:
       - .env
     environment:
@@ -65,6 +65,11 @@ services:
       - ./data:/app/data
     ports:
       - "127.0.0.1:8080:8080"
+    networks:
+      default:
+      proxy_internal:
+        aliases:
+          - admin-proxy-internal
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8080/healthz').status == 200"]
       interval: 15s
@@ -86,6 +91,10 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
+    networks:
+      default:
+      proxy_internal:
+        ipv4_address: 172.30.42.2
     volumes:
       - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -131,3 +140,9 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+
+networks:
+  proxy_internal:
+    ipam:
+      config:
+        - subnet: 172.30.42.0/29

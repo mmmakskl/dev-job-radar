@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import catalog from '../../../src/tg_vacancy_bot/data/it_roles.v1.json';
 import bridgeCatalog from '../../../src/tg_vacancy_bot/data/it_roles.v3.json';
 import OrbitMark from './orbit-mark';
@@ -16,8 +16,24 @@ import {
   type FeedFilters,
 } from '../../lib/candidate-api';
 
+async function withTimeout<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 10000); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 type Screen = 'feed' | 'saved' | 'profiles' | 'premium';
 type Bucket = 'all' | 'new' | 'older' | 'undated';
+const activeProfile = (identity: CandidateMe | null): CandidateProfile | null =>
+  identity && (identity.profile_state === undefined || identity.profile_state === 'single')
+    ? identity.profiles.find(profile => profile.profile_id === identity.active_profile_id) ?? null
+    : null;
 type Editor = { profile_id?: string; version?: number; name: string; direction_id: string; role_id: string; stacks: string[]; grades: string[]; formats: string[]; geography: string[]; vacancyLanguages: string[]; skills: string; excluded: string; delivery: 'immediate' | 'hourly' | 'manual' };
 
 const catalogDirections = (source: typeof catalog) => source.directions.map(direction => ({
@@ -143,6 +159,12 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const [me, setMe] = useState<CandidateMe | null>(null);
   const [feed, setFeed] = useState<CandidateVacancy[]>([]);
   const [feedTotal, setFeedTotal] = useState(0);
+  const [feedState, setFeedState] = useState<'ready' | 'updating' | 'error'>('updating');
+  const feedContext = useRef<{ id: string; version: number; generation: number } | null>(null);
+  const feedRequest = useRef(0);
+  const feedBlocked = useRef(false);
+  const feedNeedsSync = useRef(false);
+  const feedRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [saved, setSaved] = useState<CandidateVacancy[]>([]);
   const [templates, setTemplates] = useState<CandidateTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState('');
@@ -155,6 +177,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const [bucket, setBucket] = useState<Bucket>('all');
   const [query, setQuery] = useState('');
   const [feedFilters, setFeedFilters] = useState<FeedFilters>({ formats: [], geography: [], vacancyLanguages: [] });
+  const selectedFeedOptions = useRef<{ bucket: Bucket; filters: FeedFilters }>({ bucket: 'all', filters: { formats: [], geography: [], vacancyLanguages: [] } });
   const [draftFilters, setDraftFilters] = useState<FeedFilters>({ formats: [], geography: [], vacancyLanguages: [] });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [openFeedMulti, setOpenFeedMulti] = useState<keyof FeedFilters | null>(null);
@@ -194,7 +217,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     const role = hidden?.roles.find(item => item.id === currentEditorProfile.role_id);
     if (hidden && role) editorDirections.push({ ...hidden, roles: [role] });
   }
-  const active = me?.profiles.find(profile => profile.profile_id === me.active_profile_id);
+  const active = activeProfile(me);
   const editorRole = editorDirections.flatMap(direction => direction.roles).find(role => role.id === editor?.role_id);
   const allRoleStacks = editorRole?.stacks ?? [];
   const languageStacks = allRoleStacks.filter(stack => languageIds.has(stack));
@@ -204,18 +227,127 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const report = (reason: unknown) => setError(reason instanceof Error ? reason.message : 'Не удалось загрузить данные');
   const showToast = (message: string) => setToast(message);
 
-  const refreshFeed = useCallback(async (nextBucket: Bucket = bucket) => {
-    const data = await api.feed(nextBucket, 0, 20, feedFilters);
-    setFeed(data.items);
+  const clearFeed = useCallback((profile: CandidateProfile | null) => {
+    if (feedRetry.current) clearTimeout(feedRetry.current);
+    feedRequest.current += 1;
+    feedNeedsSync.current = false;
+    feedContext.current = profile ? { id: profile.profile_id, version: profile.version, generation: (feedContext.current?.generation ?? 0) + 1 } : null;
+    setFeed([]);
+    setFeedTotal(0);
+    setFeedState(profile ? 'updating' : 'ready');
+    setSelected(null);
+  }, []);
+  const refreshFeed = useCallback(async (nextBucket: Bucket = bucket, filters: FeedFilters = feedFilters, offset = 0) => {
+    if (feedRetry.current) { clearTimeout(feedRetry.current); feedRetry.current = null; }
+    if (feedBlocked.current || feedNeedsSync.current) return;
+    const context = feedContext.current;
+    if (!context) { setFeed([]); setFeedTotal(0); setFeedState('ready'); return; }
+    const request = ++feedRequest.current;
+    const fail = (message: string) => {
+      if (feedContext.current !== context || request !== feedRequest.current || feedBlocked.current) return;
+      feedNeedsSync.current = true;
+      setFeed([]);
+      setFeedTotal(0);
+      setSelected(null);
+      setFeedState('error');
+      setError(`${message} Нажмите «Обновить вакансии», чтобы повторить.`);
+    };
+    let data;
+    try {
+      data = await withTimeout(api.feed(nextBucket, offset, 20, filters));
+    } catch {
+      fail('Не удалось обновить вакансии.');
+      return;
+    }
+    if (feedContext.current !== context || request !== feedRequest.current) return;
+    const valid = (data.profile_id === undefined || data.profile_id === context.id)
+      && (data.profile_version === undefined || data.profile_version === context.version)
+      && (data.state === undefined || data.state === 'ready')
+      && (data.offset === undefined || data.offset === offset)
+      && (data.limit === undefined || data.limit === 20)
+      && Array.isArray(data.items) && typeof data.total === 'number';
+    if (!valid) {
+      setFeed([]);
+      setFeedTotal(0);
+      setFeedState('updating');
+      const profileMismatch = (data.profile_id !== undefined && data.profile_id !== context.id)
+        || (data.profile_version !== undefined && data.profile_version !== context.version);
+      if (profileMismatch) {
+        try {
+          const identity = await withTimeout(api.me());
+          if (feedContext.current !== context || request !== feedRequest.current || feedBlocked.current) return;
+          const profile = activeProfile(identity);
+          setMe(identity);
+          if (!profile || profile.profile_id !== context.id || profile.version !== context.version) {
+            clearFeed(profile);
+            if (profile) await refreshFeed(nextBucket, filters);
+            return;
+          }
+        } catch {
+          fail('Не удалось обновить профиль.');
+          return;
+        }
+      }
+      if (feedRetry.current) clearTimeout(feedRetry.current);
+      feedRetry.current = setTimeout(() => { void refreshFeed(nextBucket, filters).catch(report); }, 1000);
+      return;
+    }
+    setFeed(current => offset ? [...current, ...data.items] : data.items);
     setFeedTotal(data.total);
-  }, [api, bucket, feedFilters]);
+    setFeedState('ready');
+  }, [api, bucket, feedFilters, clearFeed]);
   const refreshSaved = useCallback(async () => setSaved((await api.saved()).items), [api]);
   const refreshTemplates = useCallback(async () => {
     const data = await api.templates();
     setTemplates(data.items);
     setSelectedTemplate(current => data.items.some(item => item.id === current) ? current : data.items[0]?.id ?? '');
   }, [api]);
-  const refreshMe = useCallback(async () => setMe(await api.me()), [api]);
+  const refreshMe = useCallback(async () => {
+    const identity = await api.me();
+    const profile = activeProfile(identity);
+    if (profile && (feedContext.current?.id !== profile.profile_id || feedContext.current.version !== profile.version)) clearFeed(profile);
+    if (!profile) clearFeed(null);
+    setMe(identity);
+    return identity;
+  }, [api, clearFeed]);
+  const syncFeedProfile = useCallback(async () => {
+    if (feedBlocked.current) return;
+    if (feedRetry.current) { clearTimeout(feedRetry.current); feedRetry.current = null; }
+    const context = feedContext.current;
+    const request = ++feedRequest.current;
+    feedNeedsSync.current = true;
+    setError('');
+    setFeed([]);
+    setFeedTotal(0);
+    setFeedState('updating');
+    setSelected(null);
+    try {
+      const identity = await withTimeout(api.me());
+      if (feedContext.current !== context || request !== feedRequest.current || feedBlocked.current) return;
+      const profile = activeProfile(identity);
+      setMe(identity);
+      clearFeed(profile);
+      if (profile) await refreshFeed(selectedFeedOptions.current.bucket, selectedFeedOptions.current.filters);
+    } catch {
+      if (feedContext.current !== context || request !== feedRequest.current || feedBlocked.current) return;
+      setFeedState('error');
+      setError('Не удалось обновить профиль. Нажмите «Обновить вакансии», чтобы повторить.');
+    }
+  }, [api, clearFeed, refreshFeed]);
+
+  useEffect(() => {
+    if (loading) return;
+    const syncWhenVisible = () => {
+      if (document.visibilityState === 'visible') void syncFeedProfile().catch(report);
+    };
+    window.addEventListener('focus', syncWhenVisible);
+    document.addEventListener('visibilitychange', syncWhenVisible);
+    return () => {
+      window.removeEventListener('focus', syncWhenVisible);
+      document.removeEventListener('visibilitychange', syncWhenVisible);
+    };
+  }, [loading, syncFeedProfile]);
+
   const refreshRun = useCallback(async (id: string) => {
     const [nextRun, nextResults] = await Promise.all([api.run(id), api.results(id)]);
     setRun(nextRun);
@@ -231,12 +363,12 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.me(), api.feed('all'), api.saved(), api.templates(), api.runs(), api.feedSettings()])
-      .then(([identity, vacancies, archive, availableTemplates, runs, settings]) => {
+    Promise.all([api.me(), api.saved(), api.templates(), api.runs(), api.feedSettings()])
+      .then(async ([identity, archive, availableTemplates, runs, settings]) => {
         if (cancelled) return;
+        const profile = activeProfile(identity);
+        clearFeed(profile);
         setMe(identity);
-        setFeed(vacancies.items);
-        setFeedTotal(vacancies.total);
         setSaved(archive.items);
         setTemplates(availableTemplates.items);
         setSelectedTemplate(availableTemplates.items[0]?.id ?? '');
@@ -245,10 +377,11 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
         setOlderDays(settings.older_days);
         setMaxOlderDays(settings.max_older_days);
         setLoading(false);
+        if (profile) await refreshFeed('all');
       })
       .catch(reason => { if (!cancelled) { report(reason); setLoading(false); } });
-    return () => { cancelled = true; };
-  }, [api]);
+    return () => { cancelled = true; if (feedRetry.current) clearTimeout(feedRetry.current); feedRequest.current += 1; };
+  }, [api, clearFeed]);
 
   useEffect(() => {
     if (!run?.id) return;
@@ -283,8 +416,13 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     if (typeof window.scrollTo === 'function' && !navigator.userAgent.includes('jsdom')) window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const chooseBucket = (next: Bucket) => {
+    selectedFeedOptions.current.bucket = next;
     setBucket(next);
+    if (feedNeedsSync.current) return;
     setError('');
+    setFeed([]);
+    setFeedTotal(0);
+    setFeedState('updating');
     void refreshFeed(next).catch(report);
   };
   const updateOlderDays = async (days: number) => {
@@ -296,26 +434,36 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   };
   const saveProfile = async () => {
     if (!editor?.name.trim() || !editor.role_id) { showToast('Укажите название профиля и роль'); return; }
+    if (editor.profile_id === feedContext.current?.id) { feedBlocked.current = true; clearFeed(currentEditorProfile ?? null); }
     setBusy(true);
     try {
       const payload = profilePayload(editor);
       if (editor.profile_id && editor.version) await api.updateProfile(editor.profile_id, { ...payload, version: editor.version });
       else await api.createProfile(payload);
-      await Promise.all([refreshMe(), refreshFeed('all'), refreshTemplates()]);
+      await Promise.all([refreshMe(), refreshTemplates()]);
+      feedBlocked.current = false;
+      await refreshFeed(selectedFeedOptions.current.bucket, selectedFeedOptions.current.filters);
       setEditor(null);
       setScreen('feed');
       showToast('Профиль сохранён');
-    } catch (reason) { report(reason); }
+    } catch (reason) { report(reason); feedBlocked.current = false; void refreshMe().then(() => refreshFeed(selectedFeedOptions.current.bucket, selectedFeedOptions.current.filters)).catch(report); }
     finally { setBusy(false); }
   };
   const activateProfile = async (id: string) => {
+    const profile = me?.profiles.find(item => item.profile_id === id) ?? null;
+    selectedFeedOptions.current.bucket = 'all';
+    setBucket('all');
+    feedBlocked.current = true;
+    clearFeed(profile);
+    setMe(current => current ? { ...current, active_profile_id: id, profiles: current.profiles.map(item => ({ ...item, is_active: item.profile_id === id })) } : current);
     setBusy(true);
     try {
       await api.activateProfile(id);
-      await Promise.all([refreshMe(), refreshFeed('all'), refreshTemplates()]);
-      setBucket('all');
+      await Promise.all([refreshMe(), refreshTemplates()]);
+      feedBlocked.current = false;
+      await refreshFeed(selectedFeedOptions.current.bucket, selectedFeedOptions.current.filters);
       showToast('Активный профиль изменён');
-    } catch (reason) { report(reason); }
+    } catch (reason) { report(reason); feedBlocked.current = false; void refreshMe().then(() => refreshFeed(selectedFeedOptions.current.bucket, selectedFeedOptions.current.filters)).catch(report); }
     finally { setBusy(false); }
   };
   const deleteProfile = async () => {
@@ -323,7 +471,8 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     setBusy(true);
     try {
       await api.deleteProfile(editor.profile_id);
-      await Promise.all([refreshMe(), refreshFeed('all'), refreshTemplates()]);
+      await Promise.all([refreshMe(), refreshTemplates()]);
+      await refreshFeed('all');
       setEditor(null);
       showToast('Профиль удалён');
     } catch (reason) { report(reason); }
@@ -369,9 +518,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   };
   const loadMore = async () => {
     try {
-      const next = await api.feed(bucket, feed.length, 20, feedFilters);
-      setFeed(current => [...current, ...next.items]);
-      setFeedTotal(next.total);
+      await refreshFeed(bucket, feedFilters, feed.length);
     } catch (reason) { report(reason); }
   };
   const filteredFeed = feed.filter(item => `${item.title} ${item.company} ${item.tags.join(' ')}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')));
@@ -407,12 +554,13 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     <main className="ma-main"><header className="ma-topbar"><button className="ma-mobile-menu ma-icon-button" type="button" aria-label="Открыть меню" onClick={() => setMobileMenu(value => !value)}><Glyph>☰</Glyph></button><div className="ma-breadcrumb"><span>Рабочее пространство</span><Glyph size={13}>›</Glyph><strong>{navigation.find(item => item.id === screen)?.label}</strong></div><div className="ma-topbar-actions"><span className="ma-demo-label"><span/> СВЯЗАНО С БОТОМ</span><button className="ma-theme-button" type="button" aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'} onClick={() => setTheme(value => value === 'light' ? 'dark' : 'light')}><Glyph>{theme === 'light' ? '☾' : '☀'}</Glyph></button>{onLogout && <button className="ma-logout-button" type="button" onClick={onLogout}>Выйти</button>}<span className="ma-top-avatar">{(me.user.first_name || 'U')[0].toUpperCase()}</span></div></header>
       <div className="ma-content" key={screen}>{error && <div className="ma-live-error" role="alert"><span>{error}</span><button type="button" aria-label="Закрыть ошибку" onClick={() => setError('')}>×</button></div>}
         {screen === 'feed' && <>
-          <div className="ma-section-heading ma-feed-heading"><div><span className="ma-overline">ВАКАНСИИ</span><h2>Подходящие вакансии <span className="ma-heading-count">{feedTotal}</span></h2><p>Профиль <button type="button" onClick={() => openScreen('profiles')}><span>{active?.name ?? 'не выбран'}</span> ›</button></p></div><button className="ma-text-action" type="button" aria-label="Обновить вакансии" onClick={() => void refreshFeed().catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
+          <div className="ma-section-heading ma-feed-heading"><div><span className="ma-overline">ВАКАНСИИ</span><h2>Подходящие вакансии <span className="ma-heading-count">{feedTotal}</span></h2><p>Профиль <button type="button" onClick={() => openScreen('profiles')}><span>{active?.name ?? 'не выбран'}</span> ›</button></p></div><button className="ma-text-action" type="button" aria-label="Обновить вакансии" onClick={() => void (feedContext.current && !feedNeedsSync.current ? refreshFeed() : syncFeedProfile()).catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
           {tip('feed', tips.feed)}<div className="ma-feed-toolbar"><div className="ma-filters" role="tablist" aria-label="Период вакансий">{([['all', 'Для меня'], ['new', 'Новые · 24 ч'], ['older', 'Ранее'], ['undated', 'Без даты']] as const).map(([id, label]) => <button key={id} role="tab" aria-selected={bucket === id} type="button" className={bucket === id ? 'selected' : ''} onClick={() => chooseBucket(id)}>{label}</button>)}</div><label className="ma-search-box"><Glyph size={16}>⌕</Glyph><input aria-label="Поиск по текущей выдаче" placeholder="Поиск в выдаче" value={query} onChange={event => setQuery(event.target.value)}/></label><button type="button" className="ma-feed-filter-button" aria-expanded={filtersOpen} onClick={() => { setDraftFilters(feedFilters); setFiltersOpen(value => !value); }}>Фильтры {Object.values(feedFilters).flat().length > 0 && `· ${Object.values(feedFilters).flat().length}`}</button></div>
-          {filtersOpen && <section className="ma-feed-filter-panel" aria-label="Фильтры выдачи"><div className="ma-feed-filter-fields">{([['formats', 'Формат работы'], ['geography', 'Регион'], ['vacancyLanguages', 'Язык вакансии']] as const).map(([key, label]) => <MultiSelect key={key} label={label} options={filterOptions[key]} selected={draftFilters[key]} onChange={values => setDraftFilters(current => ({ ...current, [key]: values }))} open={openFeedMulti === key} onToggle={() => setOpenFeedMulti(current => current === key ? null : key)}/>)}</div><div className="ma-feed-filter-actions"><button type="button" onClick={() => setDraftFilters({ formats: [], geography: [], vacancyLanguages: [] })}>Сбросить</button><button type="button" className="ma-primary-button" onClick={() => { void api.feed(bucket, 0, 20, draftFilters).then(data => { setFeedFilters(draftFilters); setFeed(data.items); setFeedTotal(data.total); setFiltersOpen(false); setOpenFeedMulti(null); }).catch(report); }}>Показать вакансии</button></div><p>Фильтры действуют только в этой выдаче и не меняют профиль.</p></section>}
+          {filtersOpen && <section className="ma-feed-filter-panel" aria-label="Фильтры выдачи"><div className="ma-feed-filter-fields">{([['formats', 'Формат работы'], ['geography', 'Регион'], ['vacancyLanguages', 'Язык вакансии']] as const).map(([key, label]) => <MultiSelect key={key} label={label} options={filterOptions[key]} selected={draftFilters[key]} onChange={values => setDraftFilters(current => ({ ...current, [key]: values }))} open={openFeedMulti === key} onToggle={() => setOpenFeedMulti(current => current === key ? null : key)}/>)}</div><div className="ma-feed-filter-actions"><button type="button" onClick={() => setDraftFilters({ formats: [], geography: [], vacancyLanguages: [] })}>Сбросить</button><button type="button" className="ma-primary-button" onClick={() => { selectedFeedOptions.current.filters = draftFilters; setFeedFilters(draftFilters); if (feedNeedsSync.current) { setFiltersOpen(false); setOpenFeedMulti(null); return; } setFeed([]); setFeedTotal(0); setFeedState('updating'); setFiltersOpen(false); setOpenFeedMulti(null); void refreshFeed(bucket, draftFilters).catch(report); }}>Показать вакансии</button></div><p>Фильтры действуют только в этой выдаче и не меняют профиль.</p></section>}
           {bucket === 'older' && <div className="ma-live-period"><label htmlFor="ma-older-days">Показать за последние</label><select id="ma-older-days" value={olderDays} onChange={event => void updateOlderDays(Number(event.target.value))}>{[3, 7, 14, 30, olderDays].filter((days, index, all) => days <= maxOlderDays && all.indexOf(days) === index).sort((a, b) => a - b).map(days => <option key={days} value={days}>{days} дней</option>)}</select></div>}
-          {filteredFeed.length ? <div className="ma-vacancy-grid">{filteredFeed.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div> : <div className="ma-empty"><span><Glyph size={26}>⌕</Glyph></span><h3>Пока нет вакансий по этим условиям</h3><p>{active ? 'Попробуй другой период или дождись новых совпадений.' : 'Сначала создай активный профиль.'}</p><button type="button" onClick={() => openScreen('profiles')}>Мои профили →</button></div>}
-          {feed.length < feedTotal && <button className="ma-live-more" type="button" onClick={() => void loadMore()}>Показать ещё</button>}
+          {feedState === 'updating' && active ? <div className="ma-feed-updating" role="status" aria-live="polite"><span className="ma-pulse-dot"/> Обновляем вакансии для активного профиля…</div> : null}
+          {feedState === 'ready' && filteredFeed.length ? <div className="ma-vacancy-grid">{filteredFeed.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div> : feedState === 'ready' ? <div className="ma-empty"><span><Glyph size={26}>⌕</Glyph></span><h3>Пока нет вакансий по этим условиям</h3><p>{active ? 'Попробуй другой период или дождись новых совпадений.' : me.profiles.length ? 'Выбери активный профиль.' : 'Сначала создай активный профиль.'}</p><button type="button" onClick={() => openScreen('profiles')}>Мои профили →</button></div> : null}
+          {feedState === 'ready' && feed.length < feedTotal && <button className="ma-live-more" type="button" onClick={() => void loadMore()}>Показать ещё</button>}
           <div className="ma-feed-note"><Glyph size={15}>ⓘ</Glyph> В ленте только подтверждённые совпадения активного профиля.</div>
         </>}
         {screen === 'saved' && <><section className="ma-page-heading"><div><span className="ma-overline">АРХИВ</span><h1>Сохранённые <span className="ma-heading-count">{saved.length}</span></h1><p>Вакансии останутся здесь при переключении профиля.</p></div><span className="ma-heading-decoration"><Glyph size={25}>♧</Glyph></span></section>{saved.length ? <div className="ma-vacancy-grid">{saved.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div> : <div className="ma-empty"><span><Glyph size={27}>♧</Glyph></span><h3>Здесь пока пусто</h3><p>Нажми на закладку у интересной вакансии.</p><button type="button" onClick={() => openScreen('feed')}>Смотреть вакансии →</button></div>}</>}

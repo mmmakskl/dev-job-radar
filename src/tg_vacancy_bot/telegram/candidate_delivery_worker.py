@@ -13,6 +13,7 @@ from threading import Lock
 from zoneinfo import ZoneInfo
 
 from tg_vacancy_bot.telegram.bot_api import BotApiRejected
+from tg_vacancy_bot.telegram.delivery_gate import delivery_permission
 from tg_vacancy_bot.telegram.candidate_card_formatter import (
     CardInput,
     MatchedProfile,
@@ -244,6 +245,89 @@ class CandidateDeliveryWorker:
                 self._revision_connection = None
             self._hourly_scans.clear()
 
+    @staticmethod
+    async def _finish_cancelled(task):
+        """Wait through repeated cancellations for an in-flight operation."""
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        return task.result()
+
+    async def _transition_durable(
+        self,
+        token: str,
+        before: str,
+        after: str,
+        *,
+        message_id: int | None = None,
+    ) -> bool:
+        """Finish an in-flight SQLite state write before honoring cancellation."""
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                self.store.transition,
+                token,
+                before,
+                after,
+                message_id=message_id,
+            )
+        )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await self._finish_cancelled(task)
+            raise
+
+    async def _begin_sending(self, token: str) -> bool:
+        task = asyncio.create_task(
+            asyncio.to_thread(self.store.transition, token, 'reserved', 'sending')
+        )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if await self._finish_cancelled(task):
+                await self._transition_durable(token, 'sending', 'unknown')
+            raise
+
+    async def _send_cancellation_safe(self, user_id: int, text: str):
+        task = asyncio.create_task(
+            self.api.send_message(user_id, text, parse_mode='HTML')
+        )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not task.cancelled():
+                task.exception()
+            raise
+
+    async def _reserve_page(
+        self, user_id: int, vacancy_ids: tuple[str, ...], now: datetime, expected: dict
+    ) -> tuple[str, tuple[str, ...]]:
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                self.store.reserve,
+                user_id,
+                vacancy_ids,
+                now,
+                expected_profiles=expected,
+            )
+        )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            token, ids = await self._finish_cancelled(task)
+            if ids:
+                await self._transition_durable(token, 'reserved', 'pending')
+            raise
+
     async def run(self, shutdown: asyncio.Event) -> None:
         try:
             while not shutdown.is_set():
@@ -297,6 +381,8 @@ class CandidateDeliveryWorker:
                 self.registry.list_personal_matches,
                 user_id,
                 pending_only=True,
+                limit=100,
+                match_batch_limit=100,
             )
             groups: dict[tuple[str, str], list[DeliveryItem]] = {}
             for match in matches:
@@ -313,7 +399,7 @@ class CandidateDeliveryWorker:
                 groups.setdefault(key, []).append(
                     DeliveryItem(personal_card(match), eligible)
                 )
-            excluded = self.store.excluded_keys(user_id, now)
+            excluded = await asyncio.to_thread(self.store.excluded_keys, user_id, now)
             for (mode, zone), items in groups.items():
                 for batch in plan_deliveries(
                     items,
@@ -356,52 +442,56 @@ class CandidateDeliveryWorker:
                         for fresh in self._pages(
                             tuple(valid), mode, zone, now, batch.window_end
                         ):
-                            token, ids = self.store.reserve(
-                                user_id,
-                                fresh.vacancy_ids,
-                                now,
-                                expected_profiles=expected_profiles,
-                            )
-                            if not ids:
-                                continue
-                            claimed = tuple(
-                                card for card in valid if card.vacancy_id in ids
-                            )
-                            rendered = self._pages(
-                                claimed, mode, zone, now, batch.window_end
-                            )[0]
-                            if not self.store.transition(token, 'reserved', 'sending'):
-                                continue
-                            try:
-                                result = await self.api.send_message(
-                                    user_id,
-                                    rendered.text,
-                                    parse_mode='HTML',
+                            async with delivery_permission(self.hold_path) as allowed:
+                                if not allowed:
+                                    return
+                                token, ids = await self._reserve_page(
+                                    user_id, fresh.vacancy_ids, now, expected_profiles
                                 )
-                            except BotApiRejected:
-                                self.store.transition(token, 'sending', 'pending')
-                                return
-                            except BaseException:
-                                self.store.transition(token, 'sending', 'unknown')
-                                raise
-                            else:
-                                message_id = result.get('message_id')
-                                self.store.transition(
-                                    token,
-                                    'sending',
-                                    (
-                                        'sent'
-                                        if isinstance(message_id, int)
-                                        else 'unknown'
-                                    ),
-                                    message_id=message_id,
+                                if not ids:
+                                    continue
+                                claimed = tuple(
+                                    card for card in valid if card.vacancy_id in ids
                                 )
+                                rendered = self._pages(
+                                    claimed, mode, zone, now, batch.window_end
+                                )[0]
+                                if not await self._begin_sending(token):
+                                    continue
+                                try:
+                                    result = await self._send_cancellation_safe(
+                                        user_id, rendered.text
+                                    )
+                                except BotApiRejected:
+                                    await self._transition_durable(
+                                        token, 'sending', 'pending'
+                                    )
+                                    return
+                                except BaseException:
+                                    await self._transition_durable(
+                                        token, 'sending', 'unknown'
+                                    )
+                                    raise
+                                else:
+                                    message_id = result.get('message_id')
+                                    await self._transition_durable(
+                                        token,
+                                        'sending',
+                                        (
+                                            'sent'
+                                            if isinstance(message_id, int)
+                                            else 'unknown'
+                                        ),
+                                        message_id=message_id,
+                                    )
             if hourly_key is not None and not await asyncio.to_thread(
                 self.store.has_reservations, user_id
             ):
                 self._hourly_scans[user_id] = hourly_key
 
-    async def deliver_history(self, now: datetime | None = None) -> dict[str, int]:
+    async def deliver_history(
+        self, now: datetime | None = None, *, hold_generation: str | None = None
+    ) -> dict[str, int]:
         """Send unsent confirmed matches as durable digest pages during a hold."""
         now = now or datetime.now(timezone.utc)
         counts = {'pages_sent': 0, 'vacancies_sent': 0, 'unknown': 0}
@@ -410,7 +500,7 @@ class CandidateDeliveryWorker:
                 self.registry.list_personal_matches, user_id
             )
             pending = []
-            excluded = self.store.excluded_keys(user_id, now)
+            excluded = await asyncio.to_thread(self.store.excluded_keys, user_id, now)
             for match in matches:
                 if determining_profile(match) is None:
                     continue
@@ -448,36 +538,45 @@ class CandidateDeliveryWorker:
                 expected = {
                     item: current[item].matched_profiles for item in fresh.vacancy_ids
                 }
-                token, ids = self.store.reserve(
-                    user_id, fresh.vacancy_ids, now, expected_profiles=expected
-                )
-                if not ids:
-                    continue
-                claimed = tuple(card for card in cards if card.vacancy_id in ids)
-                rendered = format_hourly_digest(
-                    claimed, now=now, window_end=now, timezone=zone, history=True
-                )[0]
-                if not self.store.transition(token, 'reserved', 'sending'):
-                    continue
-                try:
-                    response = await self.api.send_message(
-                        user_id,
-                        rendered.text,
-                        parse_mode='HTML',
+                async with delivery_permission(
+                    self.hold_path, generation=hold_generation
+                ) as allowed:
+                    if not allowed:
+                        return counts
+                    token, ids = await self._reserve_page(
+                        user_id, fresh.vacancy_ids, now, expected
                     )
-                except BotApiRejected:
-                    self.store.transition(token, 'sending', 'pending')
-                    continue
-                except BaseException:
-                    self.store.transition(token, 'sending', 'unknown')
-                    counts['unknown'] += len(ids)
-                    raise
-                message_id = response.get('message_id')
-                state = 'sent' if isinstance(message_id, int) else 'unknown'
-                self.store.transition(token, 'sending', state, message_id=message_id)
-                counts['pages_sent' if state == 'sent' else 'unknown'] += 1
-                if state == 'sent':
-                    counts['vacancies_sent'] += len(ids)
+                    if not ids:
+                        continue
+                    claimed = tuple(card for card in cards if card.vacancy_id in ids)
+                    rendered = format_hourly_digest(
+                        claimed, now=now, window_end=now, timezone=zone, history=True
+                    )[0]
+                    if not await self._begin_sending(token):
+                        continue
+                    try:
+                        response = await self._send_cancellation_safe(
+                            user_id, rendered.text
+                        )
+                    except BotApiRejected:
+                        await self._transition_durable(token, 'sending', 'pending')
+                        counts['rejected'] = counts.get('rejected', 0) + 1
+                        return counts
+                    except BaseException:
+                        await self._transition_durable(token, 'sending', 'unknown')
+                        counts['unknown'] += len(ids)
+                        raise
+                    message_id = response.get('message_id')
+                    state = 'sent' if isinstance(message_id, int) else 'unknown'
+                    await self._transition_durable(
+                        token,
+                        'sending',
+                        state,
+                        message_id=message_id,
+                    )
+                    counts['pages_sent' if state == 'sent' else 'unknown'] += 1
+                    if state == 'sent':
+                        counts['vacancies_sent'] += len(ids)
         return counts
 
     @staticmethod

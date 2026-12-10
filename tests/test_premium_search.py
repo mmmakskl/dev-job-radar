@@ -1043,7 +1043,7 @@ def test_telegram_transient_retry_jitter_and_permanent_failure(tmp_path):
     assert store.get_run(run['search_run_id'])['error_reason'] == 'premium_required'
 
 
-def test_repair_partial_sheets_despite_legacy_link(tmp_path):
+def test_legacy_link_does_not_retry_optional_sheets_projection(tmp_path):
     _, _, processor, _, _, sheets = setup(tmp_path)
     link = 'https://t.me/public_jobs/1'
     processor.dedupe_state.exported_links.add(link)
@@ -1057,8 +1057,7 @@ def test_repair_partial_sheets_despite_legacy_link(tmp_path):
             strict_delivery=True,
         )
     )
-    assert saved.saved and sheets.await_count == 1
-    assert saved.vacancy_id in processor.dedupe_state.exported_ids
+    assert saved.saved and sheets.await_count == 0
 
 
 def test_cancelled_persistence_keeps_lock_until_sdk_finishes(tmp_path):

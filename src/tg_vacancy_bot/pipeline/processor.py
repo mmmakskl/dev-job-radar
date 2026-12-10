@@ -21,7 +21,7 @@ from tg_vacancy_bot.telegram.links import build_vacancy_id
 
 KeywordFilter = Callable[[str], bool]
 AnalyzeText = Callable[[str], Awaitable[VacancyAnalysis | UniversalDecision | None]]
-AppendToSheet = Callable[..., Awaitable[bool]]
+AppendToSheet = Callable[..., Awaitable[bool | str]]
 NotifyVacancy = Callable[..., Awaitable[bool]]
 
 
@@ -72,6 +72,10 @@ class PersistenceOutcome:
     group_id: str | None = None
 
 
+class ProcessingIncomplete(RuntimeError):
+    """A replayed post could not be conclusively processed or delivered."""
+
+
 class VacancyProcessor:
     """Фильтрует, анализирует и сохраняет подходящие вакансии."""
 
@@ -100,6 +104,104 @@ class VacancyProcessor:
         self.analysis_calls = 0
         self.saved_matches = 0
         self._persistence_lock = asyncio.Lock()
+        self._sheet_queue: asyncio.Queue[dict] | None = None
+        self._sheet_worker_task: asyncio.Task | None = None
+        self._sheet_inflight_id: str | None = None
+
+    @property
+    def sheet_queue_depth(self) -> int:
+        return self._sheet_queue.qsize() if self._sheet_queue is not None else 0
+
+    def start_sheet_projection(self, *, maxsize: int) -> asyncio.Task:
+        """Start one ordered, bounded worker for optional Sheets exports."""
+        if maxsize <= 0 or self._sheet_worker_task is not None:
+            raise ValueError('invalid Sheets projection queue start')
+        self._sheet_queue = asyncio.Queue(maxsize=maxsize)
+        self._sheet_worker_task = asyncio.create_task(
+            self._run_sheet_projection(), name='go-sheets-projection'
+        )
+        return self._sheet_worker_task
+
+    def queue_sheet_export(self, **kwargs) -> bool:
+        queue = self._sheet_queue
+        if queue is None:
+            raise RuntimeError('Sheets projection worker is not started')
+        try:
+            queue.put_nowait(kwargs)
+        except asyncio.QueueFull:
+            self._record_sheet_status(kwargs['vacancy_id'], 'failed', 'queue_full')
+            return False
+        self._record_sheet_status(kwargs['vacancy_id'], 'pending')
+        return True
+
+    async def _run_sheet_projection(self) -> None:
+        queue = self._sheet_queue
+        assert queue is not None
+        while True:
+            kwargs = await queue.get()
+            self._sheet_inflight_id = kwargs['vacancy_id']
+            try:
+                await self._export_sheet(kwargs)
+            finally:
+                self._sheet_inflight_id = None
+                queue.task_done()
+
+    async def stop_sheet_projection(self, *, timeout: float = 30) -> None:
+        queue = self._sheet_queue
+        task = self._sheet_worker_task
+        if queue is None or task is None:
+            return
+        try:
+            await asyncio.wait_for(queue.join(), timeout=timeout)
+        except asyncio.TimeoutError:
+            if self._sheet_inflight_id is not None:
+                self._record_sheet_status(
+                    self._sheet_inflight_id, 'uncertain', 'shutdown'
+                )
+            while not queue.empty():
+                kwargs = queue.get_nowait()
+                self._record_sheet_status(kwargs['vacancy_id'], 'uncertain', 'shutdown')
+                queue.task_done()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._sheet_queue = None
+            self._sheet_worker_task = None
+
+    def _record_sheet_status(
+        self, vacancy_id: str, status: str, reason: str | None = None
+    ) -> None:
+        try:
+            if self.registry is not None and self.registry.get(vacancy_id) is not None:
+                self.registry.set_projection(vacancy_id, 'go_sheets', status)
+        except Exception as error:
+            logging.error('Sheets status update failed: %s', type(error).__name__)
+        try:
+            if status == 'exported':
+                self._metric('vacancy_saved', 'google_sheets')
+            elif status in {'failed', 'uncertain'}:
+                self._metric('processing_error', 'google_sheets', 'export_error')
+        except Exception as error:
+            logging.error('Sheets metric update failed: %s', type(error).__name__)
+        if status in {'failed', 'uncertain'}:
+            logging.warning(
+                'Google Sheets projection %s (%s)', status, reason or 'export'
+            )
+
+    async def _export_sheet(self, kwargs: dict) -> None:
+        try:
+            result = await self.append_to_sheet(**kwargs)
+        except Exception as error:
+            logging.error(
+                'Google Sheets projection uncertain: %s', type(error).__name__
+            )
+            result = 'uncertain'
+        status = (
+            result if isinstance(result, str) else 'exported' if result else 'uncertain'
+        )
+        if status not in {'exported', 'failed', 'uncertain'}:
+            status = 'uncertain'
+        self._record_sheet_status(kwargs['vacancy_id'], status)
 
     async def process_message(
         self,
@@ -108,6 +210,9 @@ class VacancyProcessor:
         post_link: str,
         published_at: datetime | None,
         channel_name: str,
+        *,
+        require_complete: bool = False,
+        strict_delivery: bool = False,
     ) -> bool:
         """Обрабатывает сообщение и возвращает True после успешной записи."""
         self._metric('post_processed')
@@ -117,8 +222,8 @@ class VacancyProcessor:
 
         text_hash = build_text_hash(raw_text)
         vacancy_id = build_vacancy_id(post_link)
-        if self.dedupe_state is not None and self.dedupe_state.is_duplicate(
-            post_link, text_hash, vacancy_id
+        if self.dedupe_state is not None and await asyncio.to_thread(
+            self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
         ):
             return self._skip_duplicate(
                 post_link, text_hash, vacancy_id, channel_name, published_at
@@ -127,7 +232,17 @@ class VacancyProcessor:
         claim_owner: str | None = None
         claim = getattr(self.dedupe_state, 'claim', None)
         if callable(claim):
-            claim_owner = claim(post_link, text_hash, vacancy_id)
+            claim_task = asyncio.create_task(
+                asyncio.to_thread(claim, post_link, text_hash, vacancy_id)
+            )
+            try:
+                claim_owner = await asyncio.shield(claim_task)
+            except asyncio.CancelledError:
+                completed_owner = await claim_task
+                release = getattr(self.dedupe_state, 'release', None)
+                if completed_owner is not None and callable(release):
+                    await asyncio.to_thread(release, completed_owner)
+                raise
             if claim_owner is None:
                 self._metric('skipped_duplicate', reason='duplicate_fingerprint')
                 return False
@@ -136,8 +251,8 @@ class VacancyProcessor:
             # A competing worker may have finished and released its claim after
             # our first check but before this claim was acquired. Re-read the
             # append-only authority while we own the claim.
-            if claim_owner is not None and self.dedupe_state.is_duplicate(
-                post_link, text_hash, vacancy_id
+            if claim_owner is not None and await asyncio.to_thread(
+                self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
             ):
                 return self._skip_duplicate(
                     post_link, text_hash, vacancy_id, channel_name, published_at
@@ -150,11 +265,13 @@ class VacancyProcessor:
                 channel_name,
                 text_hash,
                 vacancy_id,
+                require_complete,
+                strict_delivery,
             )
         finally:
             release = getattr(self.dedupe_state, 'release', None)
             if claim_owner is not None and callable(release):
-                release(claim_owner)
+                await asyncio.to_thread(release, claim_owner)
 
     def _skip_duplicate(
         self,
@@ -211,6 +328,8 @@ class VacancyProcessor:
         channel_name: str,
         text_hash: str,
         vacancy_id: str,
+        require_complete: bool = False,
+        strict_delivery: bool = False,
     ) -> bool:
         if not self.keyword_filter(text):
             self._metric('skipped_not_relevant', reason='include_prefilter')
@@ -274,6 +393,8 @@ class VacancyProcessor:
                 "[LLM] Не удалось проанализировать вакансию (%s)", safe_reason
             )
             self._metric('processing_error', 'llm', safe_reason)
+            if require_complete:
+                raise ProcessingIncomplete(unavailable_reason or 'analysis_unavailable')
             return False
 
         if analysis_result.is_match is not True:
@@ -289,7 +410,15 @@ class VacancyProcessor:
             analysis_result=analysis_result,
             universal_decision=decision,
             publish=self.notify_vacancy is not None,
+            strict_delivery=strict_delivery,
         )
+        if require_complete and (
+            not outcome.saved
+            or outcome.outcome in {'delivery_uncertain', 'publish_failed'}
+        ):
+            raise ProcessingIncomplete(
+                'export_incomplete' if not outcome.saved else 'delivery_incomplete'
+            )
         return outcome.saved
 
     async def persist_analyzed_message(
@@ -306,7 +435,7 @@ class VacancyProcessor:
         universal_decision: UniversalDecision | None = None,
         source_type: str = 'telegram',
     ) -> PersistenceOutcome:
-        """Serialize Sheets/group writes across live and Premium; save before publish."""
+        """Persist the registry and publish independently of optional Sheets."""
         vacancy_id = vacancy_id or build_vacancy_id(post_link)
         text_hash = build_text_hash(raw_text)
         async with self._persistence_lock:
@@ -360,8 +489,8 @@ class VacancyProcessor:
                 )
             if publish and self.notify_vacancy is None:
                 raise ValueError('publisher_not_configured')
-            if self.dedupe_state is not None and self.dedupe_state.is_duplicate(
-                post_link, text_hash, vacancy_id
+            if self.dedupe_state is not None and await asyncio.to_thread(
+                self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
             ):
                 self._skip_duplicate(
                     post_link, text_hash, vacancy_id, channel_name, published_at
@@ -379,23 +508,6 @@ class VacancyProcessor:
                 exact = post_link in getattr(
                     self.dedupe_state, 'exported_links', set()
                 ) and (group is None or group.is_canonical)
-                if (
-                    strict_delivery
-                    and exact
-                    and vacancy_id
-                    not in getattr(self.dedupe_state, 'exported_ids', set())
-                ):
-                    # A legacy/full-sheet link alone does not prove both sheets completed.
-                    return await self._finish_persistence(
-                        raw_text,
-                        post_link,
-                        published_at,
-                        channel_name,
-                        analysis_result,
-                        publish,
-                        strict_delivery,
-                        vacancy_id,
-                    )
                 if publish and exact:
                     outcome = await self._publish(
                         vacancy_id,
@@ -523,7 +635,12 @@ class VacancyProcessor:
                     fuzzy=strict_delivery,
                 )
                 if self.dedupe_state is not None:
-                    self.dedupe_state.mark_exported(post_link, text_hash, vacancy_id)
+                    await asyncio.to_thread(
+                        self.dedupe_state.mark_exported,
+                        post_link,
+                        text_hash,
+                        vacancy_id,
+                    )
                 self._metric('grouped_repost')
                 logging.info(
                     'Репост объединён с группой %s: %s',
@@ -533,23 +650,6 @@ class VacancyProcessor:
                 return PersistenceOutcome(
                     'duplicate', True, vacancy_id, group_decision.group_id
                 )
-
-        saved = await self.append_to_sheet(
-            vacancy_id=vacancy_id,
-            post_link=post_link,
-            channel_name=channel_name,
-            data=analysis_result,
-            raw_text=raw_text,
-            published_at=published_at,
-        )
-        if self.registry is not None and self.registry.get(vacancy_id) is not None:
-            self.registry.set_projection(
-                vacancy_id, 'go_sheets', 'exported' if saved else 'failed'
-            )
-        if not saved:
-            logging.error("[Google Sheets] Не удалось сохранить вакансию")
-            self._metric('processing_error', 'google_sheets', 'export_error')
-            return PersistenceOutcome('save_failed', False, vacancy_id)
 
         if self.group_store is not None and published_at is not None:
             self.group_store.register_publication(
@@ -561,7 +661,9 @@ class VacancyProcessor:
                 text_hash=text_hash,
             )
         if self.dedupe_state is not None:
-            self.dedupe_state.mark_exported(post_link, text_hash, vacancy_id)
+            await asyncio.to_thread(
+                self.dedupe_state.mark_exported, post_link, text_hash, vacancy_id
+            )
         if self.registry is not None:
             self.registry.candidates.register_vacancy(
                 vacancy_id=vacancy_id,
@@ -574,7 +676,7 @@ class VacancyProcessor:
                 go_visible=True,
             )
         self.saved_matches += 1
-        self._metric('vacancy_saved', 'google_sheets')
+        self._metric('vacancy_saved', 'pipeline')
 
         outcome = 'saved'
         if publish and self.notify_vacancy is not None:
@@ -586,6 +688,18 @@ class VacancyProcessor:
                 published_at,
                 strict_delivery,
             )
+        sheet_kwargs = dict(
+            vacancy_id=vacancy_id,
+            post_link=post_link,
+            channel_name=channel_name,
+            data=analysis_result,
+            raw_text=raw_text,
+            published_at=published_at,
+        )
+        if self._sheet_queue is None:
+            await self._export_sheet(sheet_kwargs)
+        else:
+            self.queue_sheet_export(**sheet_kwargs)
         return PersistenceOutcome(
             outcome,
             True,

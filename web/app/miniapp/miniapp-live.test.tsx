@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import MiniappPage from './page';
 
@@ -30,6 +30,396 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete (window as Window & { Telegram?: unknown }).Telegram; });
+
+it('clears the old feed immediately on profile activation while saved vacancies remain', async () => {
+  const other = { ...liveProfile, profile_id: 'p2', name: 'Other Profile', is_active: false };
+  let resolveActivation!: (value: Response) => void;
+  const activation = new Promise<Response>(resolve => { resolveActivation = resolve; });
+  vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile, other], active_profile_id: 'p1', profile_state: 'single' });
+    if (input.endsWith('/profiles/p2/activate') && init?.method === 'POST') return activation;
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [liveVacancy], total: 1 });
+    if (input.endsWith('/saved')) return response({ items: [{ ...liveVacancy, saved: true }] });
+    if (input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Мои профили' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Сделать активным →' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Лента вакансий' }));
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  await act(async () => {});
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: /Сохранённые/ }));
+  expect(screen.getByText('Live vacancy')).toBeInTheDocument();
+  resolveActivation(await response(other));
+});
+
+it.each(['profile', 'version'])('recovers when the active %s changes externally', async change => {
+  const nextProfile = change === 'profile'
+    ? { ...liveProfile, profile_id: 'p2', name: 'Other Profile' }
+    : { ...liveProfile, version: 2, name: 'Updated Profile' };
+  let changed = false;
+  let resolveIdentity!: (value: Response) => void;
+  const identity = new Promise<Response>(resolve => { resolveIdentity = resolve; });
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return changed ? identity : response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response(changed
+      ? { profile_id: nextProfile.profile_id, profile_version: nextProfile.version, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 }
+      : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  changed = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  await waitFor(() => expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument());
+  expect(screen.queryByText('New vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
+  await act(async () => { resolveIdentity(await response({ user: { id: 1, first_name: 'Tester' }, profiles: [nextProfile], active_profile_id: nextProfile.profile_id })); });
+  expect(await screen.findByText('New vacancy')).toBeInTheDocument();
+  expect(screen.getByText(nextProfile.name)).toBeInTheDocument();
+});
+
+it('discovers an externally activated profile when refreshing an empty feed', async () => {
+  let active = false;
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [{ ...liveProfile, is_active: active }], active_profile_id: active ? 'p1' : null });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('не выбран');
+  active = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  expect(await screen.findByText('Live vacancy')).toBeInTheDocument();
+});
+
+it.each(['focus', 'visibilitychange'])('refreshes profile and clears old cards on %s', async event => {
+  const next = { ...liveProfile, profile_id: 'p2', name: 'Other Profile' };
+  let changed = false;
+  let resolveIdentity!: (value: Response) => void;
+  const pending = new Promise<Response>(resolve => { resolveIdentity = resolve; });
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return changed ? pending : response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response(changed
+      ? { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 }
+      : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  changed = true;
+  if (event === 'focus') fireEvent.focus(window); else fireEvent(document, new Event('visibilitychange'));
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
+  await act(async () => { resolveIdentity(await response({ user: { id: 1, first_name: 'Tester' }, profiles: [next], active_profile_id: 'p2' })); });
+  expect(await screen.findByText('New vacancy')).toBeInTheDocument();
+});
+
+it.each(['failure', 'timeout'])('allows safe retry after profile sync %s', async failure => {
+  let state: 'initial' | 'failed' | 'recovered' = 'initial';
+  let resolveLate!: (value: Response) => void;
+  const pending = new Promise<Response>(resolve => { resolveLate = resolve; });
+  const next = { ...liveProfile, profile_id: 'p2', name: 'Other Profile' };
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) {
+      if (state === 'failed') return failure === 'timeout' ? pending : Promise.reject(new Error('offline'));
+      const profile = state === 'initial' ? liveProfile : next;
+      return response({ user: { id: 1, first_name: 'Tester' }, profiles: [profile], active_profile_id: profile.profile_id });
+    }
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response(state === 'initial'
+      ? { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 }
+      : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  state = 'failed';
+  if (failure === 'timeout') vi.useFakeTimers();
+  fireEvent.focus(window);
+  if (failure === 'timeout') await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  else await act(async () => {});
+  if (failure === 'timeout') vi.useRealTimers();
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(/не удалось обновить профиль/i);
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  state = 'recovered';
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  expect(await screen.findByText('New vacancy')).toBeInTheDocument();
+  if (failure === 'timeout') {
+    await act(async () => { resolveLate(await response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' })); });
+    expect(screen.getByText('New vacancy')).toBeInTheDocument();
+  }
+});
+
+it.each(['mismatched profile', 'feed error', 'feed timeout'])('offers retry after %s during feed synchronization', async scenario => {
+  const next = { ...liveProfile, profile_id: 'p2', name: 'Other Profile' };
+  let changed = false;
+  let recovered = false;
+  const pending = new Promise<Response>(() => {});
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) {
+      if (changed && !recovered && scenario === 'mismatched profile') return pending;
+      const profile = changed ? next : liveProfile;
+      return response({ user: { id: 1, first_name: 'Tester' }, profiles: [profile], active_profile_id: profile.profile_id });
+    }
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) {
+      if (changed && !recovered && scenario === 'feed error') return Promise.reject(new Error('offline'));
+      if (changed && !recovered && scenario === 'feed timeout') return pending;
+      return response(changed
+        ? { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 }
+        : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+    }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  await act(async () => {});
+  changed = true;
+  vi.useFakeTimers();
+  if (scenario === 'mismatched profile') fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  else fireEvent.focus(window);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  vi.useRealTimers();
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(/не удалось обновить/i);
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  recovered = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  expect(await screen.findByText('New vacancy')).toBeInTheDocument();
+});
+
+it.each(['refresh', 'filters', 'page'])('stops a stalled %s feed request and allows retry', async action => {
+  let stalled = false;
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return stalled ? new Promise<Response>(() => {}) : response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 2, offset: 0, limit: 20 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  stalled = true;
+  vi.useFakeTimers();
+  if (action === 'refresh') fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  if (action === 'filters') { fireEvent.click(screen.getByRole('button', { name: 'Фильтры' })); fireEvent.click(screen.getByRole('button', { name: 'Показать вакансии' })); }
+  if (action === 'page') fireEvent.click(screen.getByRole('button', { name: 'Показать ещё' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  vi.useRealTimers();
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(/не удалось обновить вакансии/i);
+  stalled = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  expect(await screen.findByText('Live vacancy')).toBeInTheDocument();
+});
+
+it.each(['bucket', 'filters'])('uses the latest %s selected during profile synchronization', async selection => {
+  let syncing = false;
+  let resolveIdentity!: (value: Response) => void;
+  const pending = new Promise<Response>(resolve => { resolveIdentity = resolve; });
+  const feedUrls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return syncing ? pending : response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) { feedUrls.push(input); return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 }); }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  await act(async () => {});
+  syncing = true;
+  fireEvent.focus(window);
+  if (selection === 'bucket') fireEvent.click(screen.getByRole('tab', { name: 'Новые · 24 ч' }));
+  else {
+    fireEvent.click(screen.getByRole('button', { name: 'Фильтры' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Формат работы' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Удалённо' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Показать вакансии' }));
+  }
+  await act(async () => { resolveIdentity(await response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' })); });
+  await screen.findByText('Live vacancy');
+  const params = new URL(feedUrls.at(-1)!, 'http://localhost').searchParams;
+  if (selection === 'bucket') {
+    expect(screen.getByRole('tab', { name: 'Новые · 24 ч' })).toHaveAttribute('aria-selected', 'true');
+    expect(params.get('bucket')).toBe('new');
+  } else expect(params.getAll('formats')).toEqual(['remote']);
+});
+
+it.each(['activate', 'save'])('preserves feed choices made while profile %s is pending', async operation => {
+  const other = { ...liveProfile, profile_id: 'p2', name: 'Other Profile', is_active: false };
+  let changed = false;
+  let resolveMutation!: (value: Response) => void;
+  const mutation = new Promise<Response>(resolve => { resolveMutation = resolve; });
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile, other], active_profile_id: changed && operation === 'activate' ? 'p2' : 'p1' });
+    if ((input.endsWith('/profiles/p2/activate') && init?.method === 'POST') || (input.endsWith('/profiles/p1') && init?.method === 'PUT')) return mutation;
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) { urls.push(input); return response({ profile_id: changed && operation === 'activate' ? 'p2' : 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 }); }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  const navigation = screen.getByRole('navigation', { name: 'Навигация' });
+  fireEvent.click(within(navigation).getByRole('button', { name: 'Мои профили' }));
+  if (operation === 'activate') fireEvent.click(screen.getByRole('button', { name: 'Сделать активным →' }));
+  else { fireEvent.click(screen.getAllByRole('button', { name: /Изменить/ })[0]); fireEvent.click(screen.getByRole('button', { name: /Сохранить профиль/ })); }
+  fireEvent.click(within(navigation).getByRole('button', { name: 'Лента вакансий' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Новые · 24 ч' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Фильтры' }));
+  const filters = within(screen.getByRole('region', { name: 'Фильтры выдачи' }));
+  fireEvent.click(filters.getByRole('button', { name: 'Формат работы' }));
+  fireEvent.click(filters.getByRole('checkbox', { name: 'Удалённо' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Показать вакансии' }));
+  changed = true;
+  await act(async () => { resolveMutation(await response(operation === 'activate' ? other : liveProfile)); });
+  await screen.findByText('Live vacancy');
+  expect(screen.getByRole('tab', { name: 'Новые · 24 ч' })).toHaveAttribute('aria-selected', 'true');
+  const params = new URL(urls.at(-1)!, 'http://localhost').searchParams;
+  expect(params.get('bucket')).toBe('new');
+  expect(params.getAll('formats')).toEqual(['remote']);
+});
+
+it('ignores a late old-profile page after switching profiles', async () => {
+  const other = { ...liveProfile, profile_id: 'p2', name: 'Other Profile', is_active: false };
+  let activeId = 'p1';
+  let resolvePage!: (value: Response) => void;
+  const oldPage = new Promise<Response>(resolve => { resolvePage = resolve; });
+  vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile, other], active_profile_id: activeId, profile_state: 'single' });
+    if (input.endsWith('/profiles/p2/activate') && init?.method === 'POST') { activeId = 'p2'; return response(other); }
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) {
+      const offset = new URL(input, 'http://localhost').searchParams.get('offset');
+      if (offset === '1') return oldPage;
+      return response(activeId === 'p1'
+        ? { items: [liveVacancy], total: 2 }
+        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, vacancy_id: 'other-1', title: 'Other vacancy' }], total: 1, offset: 0, limit: 20 });
+    }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  fireEvent.click(screen.getByRole('button', { name: 'Показать ещё' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Мои профили' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Сделать активным →' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Лента вакансий' }));
+  expect(await screen.findByText('Other vacancy')).toBeInTheDocument();
+  await act(async () => { resolvePage(await response({ items: [{ ...liveVacancy, vacancy_id: 'late-1', title: 'Late old vacancy' }], total: 2 })); });
+  expect(screen.queryByText('Late old vacancy')).not.toBeInTheDocument();
+});
+
+it('ignores old refresh and filter responses after profile activation', async () => {
+  const other = { ...liveProfile, profile_id: 'p2', name: 'Other Profile', is_active: false };
+  let activeId = 'p1';
+  let feedCalls = 0;
+  const pending: Array<(value: Response) => void> = [];
+  vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile, other], active_profile_id: activeId, profile_state: 'single' });
+    if (input.endsWith('/profiles/p2/activate') && init?.method === 'POST') { activeId = 'p2'; return response(other); }
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) {
+      feedCalls += 1;
+      if (activeId === 'p1' && feedCalls > 1) return new Promise<Response>(resolve => { pending.push(resolve); });
+      return response(activeId === 'p1' ? { items: [liveVacancy], total: 1 }
+        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, vacancy_id: 'other-1', title: 'Other vacancy' }], total: 1, offset: 0, limit: 20 });
+    }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Фильтры' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Показать вакансии' }));
+  expect(pending).toHaveLength(2);
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Мои профили' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Сделать активным →' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Лента вакансий' }));
+  expect(await screen.findByText('Other vacancy')).toBeInTheDocument();
+  await act(async () => {
+    for (const resolve of pending) resolve(await response({ items: [{ ...liveVacancy, title: 'Late old vacancy' }], total: 1 }));
+  });
+  expect(screen.queryByText('Late old vacancy')).not.toBeInTheDocument();
+});
+
+it('clears feed cards while an active profile edit is being saved', async () => {
+  let resolveEdit!: (value: Response) => void;
+  const edit = new Promise<Response>(resolve => { resolveEdit = resolve; });
+  vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', profile_state: 'single' });
+    if (input.endsWith('/profiles/p1') && init?.method === 'PUT') return edit;
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [liveVacancy], total: 1 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Мои профили' }));
+  fireEvent.click(screen.getByRole('button', { name: /Изменить/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Сохранить профиль/ }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: 'Лента вакансий' }));
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
+  resolveEdit(await response({ ...liveProfile, version: 2 }));
+});
+
+it('keeps the feed empty when the server reports updating or another profile', async () => {
+  let feedCalls = 0;
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', profile_state: 'single' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) {
+      feedCalls += 1;
+      return response(feedCalls === 1
+        ? { profile_id: 'p1', profile_version: 1, state: 'updating', items: [liveVacancy], total: 1, offset: 0, limit: 20 }
+        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+    }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByRole('status');
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
+  await waitFor(() => expect(feedCalls).toBe(2));
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
+});
+
+it('does not display feed cards when active profile state is ambiguous', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', profile_state: 'ambiguous' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [liveVacancy], total: 1 });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Выбери активный профиль.');
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByText('Выбери активный профиль.')).toBeInTheDocument();
+});
 
 it('shows role-specific AI and MLOps skill examples without selecting them', async () => {
   vi.stubGlobal('fetch', vi.fn((input: string) => {

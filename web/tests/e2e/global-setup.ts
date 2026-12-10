@@ -38,7 +38,7 @@ export default async function globalSetup(): Promise<void> {
     `${repositoryRoot}/venv/bin/python`,
     [
       '-c',
-      'import os; from tg_vacancy_bot.admin.settings import SettingsStore; SettingsStore(os.environ["DATA_DIR"]).load()',
+      'import os; from tg_vacancy_bot.admin.settings import SettingsStore; from tg_vacancy_bot.admin.api import AdminAuthStore; SettingsStore(os.environ["DATA_DIR"]).load(); AdminAuthStore(os.environ["DATA_DIR"])',
     ],
     {
       cwd: repositoryRoot,

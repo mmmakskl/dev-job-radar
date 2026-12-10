@@ -278,7 +278,7 @@ def test_explicit_threads_id_uses_existing_persistence_once(tmp_path):
     asyncio.run(scenario())
 
 
-def test_failed_save_not_marked_and_retry_uses_same_id(tmp_path):
+def test_failed_sheet_projection_does_not_retry_save(tmp_path):
     async def scenario():
         processor = VacancyProcessor(
             lambda _: True,
@@ -302,12 +302,13 @@ def test_failed_save_not_marked_and_retry_uses_same_id(tmp_path):
             vacancy_id='threads:123',
             classification='accepted',
         )
-        for expected in ('failed', 'idle'):
+        for expected in ('idle', 'idle'):
             store.request_action(rid, 'save')
             await service._action(store.claim_action())
             assert store.get_item(rid)['action_state'] == expected
         assert store.get_item(rid)['publication_status'] == 'saved'
         assert service.analyzer.await_count == 1
+        assert processor.append_to_sheet.await_count == 1
 
     asyncio.run(scenario())
 

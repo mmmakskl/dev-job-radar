@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -57,6 +58,32 @@ class LateDuplicateState(DedupeStateSpy):
         self.released.append(owner)
 
 
+def test_dedupe_io_does_not_block_event_loop():
+    class SlowState(DedupeStateSpy):
+        def is_duplicate(self, post_link, text_hash, vacancy_id=None):
+            time.sleep(0.05)
+            return True
+
+    async def run():
+        processor = VacancyProcessor(
+            keyword_filter=lambda _: True,
+            analyze_text=AsyncMock(),
+            append_to_sheet=AsyncMock(),
+            dedupe_state=SlowState(),
+        )
+        task = asyncio.create_task(
+            processor.process_message(
+                'Go job', 'Go job', 'https://t.me/jobs/1', None, 'jobs'
+            )
+        )
+        await asyncio.sleep(0.01)
+        responsive = not task.done()
+        await task
+        return responsive
+
+    assert asyncio.run(run())
+
+
 def test_invalid_mistral_roles_never_reach_export(monkeypatch) -> None:
     from tg_vacancy_bot.llm import mistral, universal
 
@@ -109,7 +136,7 @@ def test_invalid_mistral_roles_never_reach_export(monkeypatch) -> None:
     assert state.marked == []
 
 
-def test_failed_sheet_export_is_not_marked(monkeypatch, tmp_path) -> None:
+def test_failed_sheet_export_still_marks_registry_dedupe(monkeypatch, tmp_path) -> None:
     async def no_delay(_seconds: float) -> None:
         return None
 
@@ -139,9 +166,9 @@ def test_failed_sheet_export_is_not_marked(monkeypatch, tmp_path) -> None:
         )
     )
 
-    assert not saved
-    assert state.marked == []
-    assert processor.group_store.list_groups() == []
+    assert saved
+    assert len(state.marked) == 1
+    assert len(processor.group_store.list_groups()) == 1
 
 
 def test_processor_rechecks_durable_duplicate_after_claim() -> None:
@@ -249,7 +276,7 @@ def test_processor_skips_candidate_profile_before_llm(monkeypatch) -> None:
     assert processor.saved_matches == 0
 
 
-def test_processor_notifies_after_successful_sheet_export(monkeypatch) -> None:
+def test_processor_notifies_before_successful_sheet_export(monkeypatch) -> None:
     async def no_delay(_seconds: float) -> None:
         return None
 
@@ -284,10 +311,10 @@ def test_processor_notifies_after_successful_sheet_export(monkeypatch) -> None:
             "jobs",
         )
     )
-    assert calls == ["sheet", "notify"]
+    assert calls == ["notify", "sheet"]
 
 
-def test_processor_does_not_notify_when_sheet_export_fails(monkeypatch) -> None:
+def test_processor_notifies_when_sheet_export_fails(monkeypatch) -> None:
     async def no_delay(_seconds: float) -> None:
         return None
 
@@ -297,8 +324,11 @@ def test_processor_does_not_notify_when_sheet_export_fails(monkeypatch) -> None:
     async def failed_export(**_kwargs) -> bool:
         return False
 
+    notified = []
+
     async def notify_vacancy(**_kwargs) -> bool:
-        raise AssertionError("notifier must not be called")
+        notified.append(True)
+        return True
 
     monkeypatch.setattr("tg_vacancy_bot.pipeline.processor.asyncio.sleep", no_delay)
     processor = VacancyProcessor(
@@ -308,7 +338,7 @@ def test_processor_does_not_notify_when_sheet_export_fails(monkeypatch) -> None:
         notify_vacancy=notify_vacancy,
     )
 
-    assert not asyncio.run(
+    assert asyncio.run(
         processor.process_message(
             "Go vacancy",
             "Go vacancy",
@@ -317,6 +347,7 @@ def test_processor_does_not_notify_when_sheet_export_fails(monkeypatch) -> None:
             "jobs",
         )
     )
+    assert notified == [True]
 
 
 def test_processor_marks_export_when_notifier_fails(monkeypatch) -> None:

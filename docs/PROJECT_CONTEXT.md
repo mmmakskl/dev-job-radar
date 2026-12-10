@@ -2,14 +2,15 @@
 
 ## Назначение
 
-Dev Job Radar собирает Go/Golang-вакансии из Telegram. Система принимает
-сообщения каналов и групп, отбрасывает нерелевантные тексты и резюме кандидатов,
-извлекает структурированные данные через Mistral и сохраняет подходящие
-вакансии в полный и краткий Google Sheets-листы. Дополнительно доступны
-консервативная группировка репостов, private-beta Candidate Bot и Premium
-Search по публичным Telegram-постам. Общий поиск добавляет официальный Threads
-API и локальный поиск опубликованных карточек; он доступен в админ-панели и
-личном Candidate Bot.
+Dev Job Radar собирает вакансии из Telegram и опциональных источников,
+отбрасывает нерелевантные тексты и резюме кандидатов, классифицирует через
+Mistral и сохраняет подтверждённые результаты в общем реестре SQLite.
+Candidate Bot, Mini App и админ-панель читают личные и операторские проекции
+реестра. Для подтверждённых Go-вакансий доступны общий канал и необязательный
+экспорт в полный и краткий Google Sheets-листы. Дополнительно работают
+консервативная группировка репостов, Premium Search по публичным
+Telegram-постам, официальный Threads API и локальный поиск опубликованных
+карточек.
 
 Основная бизнес-логика находится в
 `src/tg_vacancy_bot/pipeline/processor.py` (`VacancyProcessor`). Она общая для
@@ -33,7 +34,8 @@ live и history Telegram-потоков. Любое расширение ист�
 
 ```text
 src/tg_vacancy_bot/
-  pipeline/        общая обработка, prefilter, fingerprints, JSONL dedupe
+  pipeline/        общая обработка, prefilter, fingerprints, exact dedupe
+  registry.py      общий реестр анализа, источников и совпадений
   telegram/        Telethon sources/links, Bot API и Candidate storage
   llm/             Mistral client, strict schemas и prompts
   storage/         Google Sheets и группы репостов
@@ -42,7 +44,7 @@ src/tg_vacancy_bot/
   threads/         официальный HTTP-адаптер и классификация текстовых постов
   admin/           FastAPI control plane, настройки, действия и telemetry
 scripts/           запускаемые entry points
-web/               Next.js админ-панель
+web/               Next.js админ-панель и Candidate Mini App
 tests/             изолированные pytest-тесты
 docs/              технические документы
 ```
@@ -74,10 +76,20 @@ make format-check
 очередь и последовательно вызывает `VacancyProcessor.process_message`.
 `parse_history.py` использует тот же processor для исторических сообщений.
 Processor применяет keyword/profile prefilter, отправляет подходящий текст в
-Mistral, затем сохраняет нормализованную `VacancyAnalysis` в оба листа Google
-Sheets. После успешного сохранения обновляется JSONL state; Candidate Bot
-сохраняет прежние опубликованные карточки и личные действия кандидатов;
-дополнительно личный поиск показывает результаты предпросмотра без публикации.
+Mistral и сохраняет анализ, источник и подтверждённые совпадения в общем
+Candidate Registry. Личная лента читает совпадения текущей версии активного
+профиля; сохранённые карточки и действия кандидата остаются отдельными
+персональными данными. Профильный Premium Search записывает строго принятые
+результаты в общий реестр, но сам по себе не запускает Sheets export, общую
+Go-публикацию или личную доставку. Операторский поиск сохраняет отдельные
+preview/save/publish-действия.
+
+Принятое [решение от 2026-12-11](CANDIDATE_BOT_MULTIDIRECTION_PLAN.md#принятое-решение-по-экспорту-go-в-google-sheets-2026-12-11)
+делает Go Sheets необязательной проекцией с одной попыткой отправки на уровне
+приложения и без автоматического повтора. Неудача Sheets не блокирует сбор,
+реестр, exact dedupe, публикацию, Candidate-ленту и доставку; её результат
+отражается отдельным статусом и телеметрией. Изменение кода для этого правила
+выполняется отдельно от данного документа.
 
 `telegram/sources.py` содержит работу с Telegram-источниками. Список
 активных источников берётся из admin SQLite; discovery и folder sync обновляют
@@ -110,9 +122,9 @@ Premium Search расположен в `src/tg_vacancy_bot/premium_search/`. Е�
 | Premium runs и результаты | `data/premium_search.sqlite3` | Premium Search store/worker |
 | Реестр анализа/источников, Candidate-карточки, архив, профили и доставки | `data/candidate_bot.sqlite3` | Ingestion пишет общий анализ; Bot API worker — личные данные |
 | Группы репостов | `data/vacancy_groups.sqlite3` | Основной pipeline |
-| Exact dedupe state | `data/state.jsonl` | Append-only зеркало успешного экспорта |
+| Exact dedupe state | `data/state.jsonl` | Постоянные ключи источников и временные хеши текста; не статус Sheets |
 | In-flight claims | `data/state.jsonl.claims.sqlite3` | Конкурентная защита pipeline |
-| Пользовательские проекции | Google Sheets | Полный и краткий листы вакансий |
+| Необязательная Go-проекция | Google Sheets | Полный и краткий листы вакансий; ошибка отражается отдельно |
 | Авторизация Telegram | `<SESSION_NAME>.session` или путь в `DATA_DIR` | Только Telethon client |
 
 `DATA_DIR` и специальные переменные путей могут менять расположение. Не
@@ -126,8 +138,11 @@ Premium Search расположен в `src/tg_vacancy_bot/premium_search/`. Е�
   него. Перед history или sync с тем же `SESSION_NAME` live нужно остановить.
 - Exact dedupe: постоянные Telegram links и vacancy IDs, плюс TTL для
   SHA-256 нормализованного текста. Это поведение нельзя менять неявно.
-- Sheets считаются сохранёнными только после записи в оба листа. Частичный
-  экспорт должен быть восстанавливаемым, а не приводить к дубликату.
+- Go Sheets: ровно одна попытка отправки на уровне приложения для каждого
+  экспорта, без автоматического повтора. Ошибки и частичный/неопределённый
+  результат видны в статусе и безопасной телеметрии, но не меняют состояние
+  реестра, dedupe и личной выдачи. При сетевой неопределённости удалённая запись
+  могла состояться; отсутствие транспортных дубликатов не гарантируется.
 - Группировка репостов отдельна от exact dedupe и должна оставаться
   консервативной: ложное объединение хуже пропуска репоста.
 - Локальный Telegram-поиск в админ-панели читает опубликованные
@@ -141,11 +156,12 @@ Premium Search расположен в `src/tg_vacancy_bot/premium_search/`. Е�
 Общий source-neutral registry интегрирован в Candidate SQLite; принятые решения
 зафиксированы в [Candidate plan](CANDIDATE_BOT_MULTIDIRECTION_PLAN.md). Общий поиск
 и Threads добавлены поверх существующих хранилищ и workers без обязательного
-предварительного рефакторинга. Два листа Sheets, JSONL, Telegram ID, Premium
-история и Candidate-действия сохраняют прежнюю роль; Threads ID — `threads:<id>`.
+предварительного рефакторинга. Telegram ID, Premium-история и личные
+Candidate-действия сохраняются; два листа Sheets остаются необязательной
+Go-проекцией, а Threads ID — `threads:<id>`.
 
 
-## Реализованный общий поиск (15 сентября 2026)
+## Исторический снимок: общий поиск (15 сентября 2026)
 
 `search/service.py` исполняет независимые задания Telegram/Premium/Threads в
 существующем live-процессе; admin ставит задания.

@@ -62,7 +62,14 @@ def write_heartbeat(path: Path, status: str) -> None:
 async def publish_heartbeat(path: Path, shutdown_event: asyncio.Event) -> None:
     """Keeps the candidate-worker readiness signal fresh."""
     while not shutdown_event.is_set():
-        write_heartbeat(path, 'running')
+        write_task = asyncio.create_task(
+            asyncio.to_thread(write_heartbeat, path, 'running')
+        )
+        try:
+            await asyncio.shield(write_task)
+        except asyncio.CancelledError:
+            await write_task
+            raise
         try:
             await asyncio.wait_for(shutdown_event.wait(), timeout=15)
         except asyncio.TimeoutError:
@@ -149,10 +156,16 @@ async def main() -> None:
     )
     try:
         completed, _ = await asyncio.wait(
-            {task, shutdown_task}, return_when=asyncio.FIRST_COMPLETED
+            {task, delivery_task, heartbeat_task, shutdown_task},
+            return_when=asyncio.FIRST_COMPLETED,
         )
-        if task in completed:
-            await task
+        if shutdown_task not in completed:
+            for critical_task in (task, delivery_task, heartbeat_task):
+                if critical_task in completed:
+                    await critical_task
+                    raise RuntimeError(
+                        f'{critical_task.get_name()} stopped unexpectedly'
+                    )
     finally:
         task.cancel()
         heartbeat_task.cancel()
@@ -167,7 +180,7 @@ async def main() -> None:
             shutdown_task,
             return_exceptions=True,
         )
-        write_heartbeat(heartbeat_path, 'stopped')
+        await asyncio.to_thread(write_heartbeat, heartbeat_path, 'stopped')
 
 
 if __name__ == '__main__':

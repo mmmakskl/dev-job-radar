@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import sqlite3
 import time
 from urllib.parse import urlencode
 
@@ -565,3 +566,127 @@ def test_feed_filters_apply_before_pagination_without_editing_profile(
         ).status_code
         == 422
     )
+
+
+def test_feed_marks_incomplete_matching_and_scopes_rapid_profile_switch(
+    tmp_path, monkeypatch
+):
+    import tg_vacancy_bot.telegram.candidate_web_api as web_api
+
+    monkeypatch.setattr(web_api, 'FEED_MATCH_BATCH', 1, raising=False)
+    client = _client(tmp_path, monkeypatch)
+    headers = _headers(1)
+    store = CandidateStore(str(tmp_path / 'candidate_bot.sqlite3'))
+    first = store.create_profile(
+        1,
+        name='First',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+    )
+    registry = VacancyRegistry(store.path)
+    for index in range(2):
+        registry.ingest(
+            vacancy_id=f'job_{index}',
+            post_link=f'https://t.me/jobs/{index}',
+            decision=decision_for(
+                'development', 'backend', 'backend_developer', 'Go', 'Go role'
+            ),
+            raw_text='Go developer',
+        )
+    initial = client.get('/api/v1/candidate/feed', headers=headers).json()
+    assert initial == {
+        'profile_id': first.profile_id,
+        'profile_version': first.version,
+        'state': 'updating',
+        'items': [],
+        'total': 0,
+        'offset': 0,
+        'limit': 20,
+    }
+    ready = client.get('/api/v1/candidate/feed', headers=headers).json()
+    assert ready['state'] == 'ready'
+    assert ready['total'] == 2
+    second = store.create_profile(
+        1,
+        name='Second',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+    )
+    switched = client.get('/api/v1/candidate/feed', headers=headers).json()
+    assert switched['profile_id'] == second.profile_id
+    assert switched['profile_version'] == second.version
+    assert switched['state'] == 'updating'
+    assert switched['items'] == []
+    assert store.get_active_profile(1).profile_id == second.profile_id
+
+
+def test_feed_without_active_profile_has_safe_empty_contract(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    result = client.get('/api/v1/candidate/feed?offset=3&limit=5', headers=_headers(1))
+    assert result.status_code == 200
+    assert result.json() == {
+        'profile_id': None,
+        'profile_version': None,
+        'state': 'ready',
+        'items': [],
+        'total': 0,
+        'offset': 3,
+        'limit': 5,
+    }
+
+
+def test_feed_fails_closed_when_profile_changes_during_query(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    store = CandidateStore(str(tmp_path / 'candidate_bot.sqlite3'))
+    first = store.create_profile(
+        1,
+        name='First',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+    )
+    second = store.create_profile(
+        1,
+        name='Second',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+    )
+    store.activate_profile(1, first.profile_id)
+    original = VacancyRegistry.personal_feed_page
+
+    def switch_after_query(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        store.activate_profile(1, second.profile_id)
+        return result
+
+    monkeypatch.setattr(VacancyRegistry, 'personal_feed_page', switch_after_query)
+    response = client.get('/api/v1/candidate/feed', headers=_headers(1)).json()
+    assert response['profile_id'] == first.profile_id
+    assert response['state'] == 'updating'
+    assert response['items'] == []
+    assert store.get_active_profile(1).profile_id == second.profile_id
+
+
+def test_feed_database_busy_returns_empty_updating(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    store = CandidateStore(str(tmp_path / 'candidate_bot.sqlite3'))
+    profile = store.create_profile(
+        1,
+        name='First',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+    )
+
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(VacancyRegistry, 'list_personal_matches', busy)
+    response = client.get('/api/v1/candidate/feed', headers=_headers(1))
+    assert response.status_code == 200
+    assert response.json()['profile_id'] == profile.profile_id
+    assert response.json()['state'] == 'updating'
+    assert response.json()['items'] == []

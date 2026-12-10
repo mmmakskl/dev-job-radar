@@ -5,12 +5,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import json
 import os
-import threading
+import sqlite3
 import time
 import uuid
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +37,7 @@ from tg_vacancy_bot.admin.settings import (
     AdminSettings,
     SettingsStore,
     StaleSettingsError,
+    admin_directory,
     normalize_public_source,
     validate_editable_instructions,
 )
@@ -51,6 +50,8 @@ from tg_vacancy_bot.storage.vacancy_groups import VacancyGroupStore
 SESSION_COOKIE = 'admin_session'
 CSRF_COOKIE = 'admin_csrf'
 SESSION_MAX_AGE = 60 * 60 * 8
+LOGIN_WINDOW = 900
+LOGIN_LIMIT = 5
 
 
 class LoginRequest(BaseModel):
@@ -87,28 +88,133 @@ def _sign(payload: str, secret: str) -> str:
     return _b64(signature)
 
 
-def _session_value(secret: str) -> tuple[str, str]:
-    csrf = _b64(os.urandom(24))
-    payload = _b64(
-        json.dumps({'exp': int(time.time()) + SESSION_MAX_AGE, 'csrf': csrf}).encode()
-    )
-    return f'{payload}.{_sign(payload, secret)}', csrf
+class AdminAuthStore:
+    """Shared, transactional login reservations and revocable sessions."""
 
+    def __init__(self, data_dir: str | None) -> None:
+        directory = admin_directory(data_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / 'auth.sqlite3'
+        with self._connect() as connection:
+            connection.execute(
+                'CREATE TABLE IF NOT EXISTS login_attempts ('
+                'client_key TEXT NOT NULL, created_at REAL NOT NULL)'
+            )
+            connection.execute(
+                'CREATE INDEX IF NOT EXISTS login_attempts_client_time '
+                'ON login_attempts(client_key, created_at)'
+            )
+            connection.execute(
+                'CREATE TABLE IF NOT EXISTS admin_sessions ('
+                'token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires_at REAL NOT NULL)'
+            )
+            connection.execute(
+                'CREATE INDEX IF NOT EXISTS admin_sessions_expiry '
+                'ON admin_sessions(expires_at)'
+            )
+            connection.execute(
+                'CREATE TABLE IF NOT EXISTS auth_state ('
+                'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), '
+                'password_fingerprint TEXT NOT NULL)'
+            )
 
-def _session_csrf(value: str | None, secret: str) -> str | None:
-    if not value or '.' not in value:
-        return None
-    payload, signature = value.rsplit('.', 1)
-    if not hmac.compare_digest(signature, _sign(payload, secret)):
-        return None
-    try:
-        data = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
-    except (ValueError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict) or data.get('exp', 0) < time.time():
-        return None
-    csrf = data.get('csrf')
-    return csrf if isinstance(csrf, str) else None
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.execute('PRAGMA busy_timeout = 10000')
+        return connection
+
+    @staticmethod
+    def _fingerprint(password: str, secret: str) -> str:
+        return _sign(password, secret)
+
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def _sync_password(
+        self, connection: sqlite3.Connection, password: str, secret: str
+    ) -> None:
+        fingerprint = self._fingerprint(password, secret)
+        row = connection.execute(
+            'SELECT password_fingerprint FROM auth_state WHERE singleton = 1'
+        ).fetchone()
+        if row is None:
+            connection.execute(
+                'INSERT INTO auth_state(singleton, password_fingerprint) VALUES (1, ?)',
+                (fingerprint,),
+            )
+        elif not hmac.compare_digest(row[0], fingerprint):
+            connection.execute(
+                'UPDATE auth_state SET password_fingerprint = ? WHERE singleton = 1',
+                (fingerprint,),
+            )
+            connection.execute('DELETE FROM admin_sessions')
+
+    def reserve_attempt(self, client: str, password: str, secret: str) -> bool:
+        now = time.time()
+        client_key = _sign(client, secret)
+        with self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            self._sync_password(connection, password, secret)
+            connection.execute(
+                'DELETE FROM login_attempts WHERE rowid IN '
+                '(SELECT rowid FROM login_attempts WHERE created_at <= ? LIMIT 100)',
+                (now - LOGIN_WINDOW,),
+            )
+            count = connection.execute(
+                'SELECT COUNT(*) FROM login_attempts WHERE client_key = ? AND created_at > ?',
+                (client_key, now - LOGIN_WINDOW),
+            ).fetchone()[0]
+            if count >= LOGIN_LIMIT:
+                return False
+            connection.execute(
+                'INSERT INTO login_attempts(client_key, created_at) VALUES (?, ?)',
+                (client_key, now),
+            )
+        return True
+
+    def create_session(
+        self, client: str, password: str, secret: str
+    ) -> tuple[str, str]:
+        token = _b64(os.urandom(32))
+        csrf = _b64(os.urandom(24))
+        now = time.time()
+        with self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            self._sync_password(connection, password, secret)
+            connection.execute(
+                'DELETE FROM login_attempts WHERE client_key = ?',
+                (_sign(client, secret),),
+            )
+            connection.execute(
+                'DELETE FROM admin_sessions WHERE token_hash IN '
+                '(SELECT token_hash FROM admin_sessions WHERE expires_at <= ? LIMIT 100)',
+                (now,),
+            )
+            connection.execute(
+                'INSERT INTO admin_sessions(token_hash, csrf, expires_at) VALUES (?, ?, ?)',
+                (self._token_hash(token), csrf, now + SESSION_MAX_AGE),
+            )
+        return token, csrf
+
+    def session_csrf(self, token: str | None, password: str, secret: str) -> str | None:
+        if not token or not password or not secret:
+            return None
+        with self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            self._sync_password(connection, password, secret)
+            row = connection.execute(
+                'SELECT csrf FROM admin_sessions WHERE token_hash = ? AND expires_at > ?',
+                (self._token_hash(token), time.time()),
+            ).fetchone()
+        return row[0] if row else None
+
+    def revoke_session(self, token: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                'DELETE FROM admin_sessions WHERE token_hash = ?',
+                (self._token_hash(token),),
+            )
 
 
 def _is_configured() -> bool:
@@ -118,10 +224,13 @@ def _is_configured() -> bool:
 
 
 def _require_session(
+    request: Request,
     admin_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
 ) -> str:
     secret = os.getenv('ADMIN_SESSION_SECRET', '')
-    csrf = _session_csrf(admin_session, secret) if secret else None
+    csrf = request.app.state.auth_store.session_csrf(
+        admin_session, os.getenv('ADMIN_PASSWORD', ''), secret
+    )
     if not csrf:
         raise HTTPException(status_code=401, detail='Требуется вход в панель')
     return csrf
@@ -199,6 +308,7 @@ def _public_settings(settings: AdminSettings, store: SettingsStore) -> dict[str,
 def create_app(data_dir: str | None = None) -> FastAPI:
     store = SettingsStore(data_dir or os.getenv('DATA_DIR'))
     telemetry = TelemetryStore(data_dir or os.getenv('DATA_DIR'))
+    auth_store = AdminAuthStore(data_dir or os.getenv('DATA_DIR'))
 
     def group_store() -> VacancyGroupStore:
         """Open group state only when its private admin route is requested."""
@@ -211,6 +321,7 @@ def create_app(data_dir: str | None = None) -> FastAPI:
         )
 
     app = FastAPI(title='Go Radar Admin API', docs_url=None, redoc_url=None)
+    app.state.auth_store = auth_store
     allowed_hosts = [
         item.strip()
         for item in os.getenv(
@@ -221,8 +332,6 @@ def create_app(data_dir: str | None = None) -> FastAPI:
     if not allowed_hosts or any('/' in item or ':' in item for item in allowed_hosts):
         raise RuntimeError('ADMIN_ALLOWED_HOSTS должен содержать только имена хостов')
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
-    failed_logins: dict[str, list[float]] = defaultdict(list)
-    login_lock = threading.Lock()
     instance_id = str(uuid.uuid4())
 
     @app.middleware('http')
@@ -253,12 +362,16 @@ def create_app(data_dir: str | None = None) -> FastAPI:
 
     @app.get('/api/v1/auth/status')
     def auth_status(
-        admin_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)
+        admin_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
     ) -> dict[str, bool]:
         secret = os.getenv('ADMIN_SESSION_SECRET', '')
         return {
             'configured': _is_configured(),
-            'authenticated': bool(_session_csrf(admin_session, secret)),
+            'authenticated': bool(
+                auth_store.session_csrf(
+                    admin_session, os.getenv('ADMIN_PASSWORD', ''), secret
+                )
+            ),
         }
 
     @app.post('/api/v1/auth/login')
@@ -272,25 +385,15 @@ def create_app(data_dir: str | None = None) -> FastAPI:
                 status_code=503, detail='Доступ администратора ещё не настроен'
             )
         client_key = request.client.host if request.client else 'unknown'
-        now = time.monotonic()
-        with login_lock:
-            attempts = [
-                stamp for stamp in failed_logins[client_key] if stamp > now - 900
-            ]
-            failed_logins[client_key] = attempts
-        if len(attempts) >= 5:
+        if not auth_store.reserve_attempt(client_key, password, secret):
             raise HTTPException(
                 status_code=429,
                 detail='Слишком много попыток входа',
                 headers={'Retry-After': '900'},
             )
         if not hmac.compare_digest(body.password, password):
-            with login_lock:
-                failed_logins[client_key].append(now)
             raise HTTPException(status_code=401, detail='Неверный пароль')
-        with login_lock:
-            failed_logins.pop(client_key, None)
-        session, csrf = _session_value(secret)
+        session, csrf = auth_store.create_session(client_key, password, secret)
         secure = os.getenv('ADMIN_COOKIE_SECURE', 'true').lower() != 'false'
         response.set_cookie(
             SESSION_COOKIE,
@@ -312,7 +415,12 @@ def create_app(data_dir: str | None = None) -> FastAPI:
         return {'ok': True}
 
     @app.post('/api/v1/auth/logout')
-    def logout(response: Response, _: str = Depends(_require_csrf)) -> dict[str, bool]:
+    def logout(
+        response: Response,
+        admin_session: str = Cookie(alias=SESSION_COOKIE),
+        _: str = Depends(_require_csrf),
+    ) -> dict[str, bool]:
+        auth_store.revoke_session(admin_session)
         response.delete_cookie(SESSION_COOKIE)
         response.delete_cookie(CSRF_COOKIE)
         return {'ok': True}

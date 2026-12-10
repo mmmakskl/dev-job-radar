@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -107,6 +108,28 @@ def test_feed_saves_and_archive_is_private(tmp_path):
     assert [v.vacancy_id for v in store.list_for_user(1, 'saved')] == ['jobs_1']
     assert len(store.list_for_user(2, 'saved')) == 0
     assert [v.vacancy_id for v in store.list_for_user(1, 'new')] == ['jobs_2']
+
+
+def test_profile_store_wait_does_not_block_bot_event_loop(tmp_path, monkeypatch):
+    store, _ = make_store(tmp_path)
+    api = FakeBotApi()
+    bot = CandidateBot(api, store, {1})
+    original = store.get_active_profile_state
+
+    def slow_state(user_id):
+        time.sleep(0.05)
+        return original(user_id)
+
+    monkeypatch.setattr(store, 'get_active_profile_state', slow_state)
+
+    async def scenario():
+        task = asyncio.create_task(bot._personal_feed(1))
+        await asyncio.sleep(0.01)
+        responsive = not task.done()
+        await task
+        return responsive
+
+    assert asyncio.run(scenario())
 
 
 def test_feed_navigation_edits_one_private_card_and_checks_owner(tmp_path):

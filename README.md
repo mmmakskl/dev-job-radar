@@ -10,6 +10,8 @@ Dev Job Radar collects job posts from Telegram, analyzes them with Mistral, and 
 - Offers a personal feed, saved vacancies, and immediate or hourly Telegram delivery when enabled. The Mini App lets users manage profiles and read the source text.
 - Provides an admin panel, optional Premium and Threads search, and full and concise Google Sheets exports for confirmed Go vacancies.
 
+Google Sheets export is best effort: each export gets one application-level attempt. An export failure or uncertain response does not block the registry, publication, or candidate delivery; a remote write may have succeeded even if its response was lost. See the [architecture decision](docs/CANDIDATE_BOT_MULTIDIRECTION_PLAN.md) for the trade-offs.
+
 The project uses Python 3.12, Telethon, Mistral, SQLite, Google Sheets, and a Next.js frontend.
 
 ## Requirements
@@ -95,6 +97,8 @@ docker compose --profile candidate ps
 
 Compose exposes the admin service on `127.0.0.1:8080`; Caddy provides the HTTPS reverse proxy. Set the allowed hosts, public domain, and secure cookie settings for the deployment. See the [deployment guide](docs/deployment.md) before using this configuration on a server.
 
+After the collector has run once, every restart, including a clean restart, automatically replays the retained guard interval. Recovery holds candidate delivery; review reservations and uncertain sends before manually releasing the hold. The replay boundary currently does not advance after successful recovery, so the window grows and can eventually exceed the configured limits. Queue overflow also stops collection and requires recovery. Replay cannot guarantee recovery of posts that are no longer accessible in Telegram. Follow the [recovery procedure](docs/deployment.md#recover-live-collection-after-a-stop-or-overflow) when recovery needs intervention.
+
 ## Development and checks
 
 ```bash
@@ -107,6 +111,7 @@ npm --prefix web run test:e2e
 ```
 
 `make ci` also builds the Docker image. Ordinary tests use mocks and do not require live API access. `make smoke` contacts Telegram and requires a valid session.
+GitHub Actions also exercises container activation and rollback using the image built by `make ci` and historical source from Git; it requires Docker and Git history but no production credentials. The historical source runs with the current image's dependencies. To test historical dependencies too, supply a separate image with `BRIDGE_LEGACY_IMAGE`.
 The browser tests use the exported frontend and Playwright Chromium; run `make web-build` and `npm --prefix web exec -- playwright install chromium` first if needed.
 
 ## Project layout

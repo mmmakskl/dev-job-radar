@@ -9,6 +9,34 @@ from tg_vacancy_bot.storage import sheets
 from tests.test_llm_schemas import valid_payload
 
 
+def test_legacy_link_read_has_bounded_deadline_without_external_access(monkeypatch):
+    async def stalled(_operation, _description):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(sheets, '_run_google_operation', stalled)
+    monkeypatch.setattr(sheets, 'SHEETS_READ_DEADLINE_SECONDS', 0.01, raising=False)
+    monkeypatch.setattr(config, 'GOOGLE_SHEET_URL', 'https://example.invalid/sheet')
+    with pytest.raises(TimeoutError, match='legacy Sheets read deadline'):
+        asyncio.run(asyncio.wait_for(sheets.get_existing_links(), timeout=0.1))
+
+
+def test_legacy_link_read_configures_http_timeout(monkeypatch):
+    timeouts = []
+    worksheet = type('Worksheet', (), {'col_values': lambda self, column: ['link']})()
+    spreadsheet = type('Spreadsheet', (), {'sheet1': worksheet})()
+    client = type(
+        'Client',
+        (),
+        {
+            'set_timeout': lambda self, value: timeouts.append(value),
+            'open_by_url': lambda self, url: spreadsheet,
+        },
+    )()
+    monkeypatch.setattr(sheets.gspread, 'service_account', lambda **kwargs: client)
+    assert sheets._get_existing_links_sync() == {'link'}
+    assert timeouts and all(value > 0 for value in timeouts[0])
+
+
 def test_full_and_short_rows(monkeypatch) -> None:
     monkeypatch.setattr(config, "OUTPUT_TIMEZONE", "Europe/Moscow")
     data = validate_analysis_result(valid_payload())
@@ -120,7 +148,14 @@ def test_partial_sheet_failure_is_recovered(monkeypatch) -> None:
     full_sheet = FakeWorksheet(config.GOOGLE_SHEET_FULL_TITLE)
     short_sheet = FakeWorksheet(config.GOOGLE_SHEET_SHORT_TITLE, fail_once=True)
     spreadsheet = object()
-    client = type("Client", (), {"open_by_url": lambda self, _url: spreadsheet})()
+    client = type(
+        "Client",
+        (),
+        {
+            "open_by_url": lambda self, _url: spreadsheet,
+            "set_timeout": lambda self, _value: None,
+        },
+    )()
 
     monkeypatch.setattr(sheets.gspread, "service_account", lambda **_kwargs: client)
     monkeypatch.setattr(
@@ -167,7 +202,7 @@ def test_append_uses_raw_values_to_prevent_formula_injection() -> None:
     assert calls[0][1]['value_input_option'] == 'RAW'
 
 
-def test_google_export_retries_transient_connection_failure(monkeypatch) -> None:
+def test_google_export_does_not_retry_ambiguous_connection_failure(monkeypatch) -> None:
     attempts = 0
 
     def export(**_kwargs) -> bool:
@@ -196,5 +231,5 @@ def test_google_export_retries_transient_connection_failure(monkeypatch) -> None
         )
     )
 
-    assert saved is True
-    assert attempts == 3
+    assert saved is False
+    assert attempts == 1

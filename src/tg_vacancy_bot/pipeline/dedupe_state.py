@@ -3,6 +3,7 @@
 import json
 import fcntl
 import logging
+import os
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -23,6 +24,10 @@ class JsonlDedupeState:
         self.recent_text_hashes: set[str] = set()
         self._text_hash_created_at: dict[str, datetime] = {}
         self._lock = threading.Lock()
+        self._file_identity: tuple[int, int] | None = None
+        self._read_offset = 0
+        self._line_number = 0
+        self._next_expiry_prune = datetime.now(timezone.utc) + timedelta(hours=1)
         self.claims_path = self.path.with_suffix(self.path.suffix + '.claims.sqlite3')
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,19 +79,54 @@ class JsonlDedupeState:
 
         cutoff = datetime.now(timezone.utc) - self.ttl
         with self.path.open("r", encoding="utf-8") as state_file:
-            for line_number, line in enumerate(state_file, start=1):
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                    self._restore_event(event, cutoff)
-                except (json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
-                    logging.warning(
-                        "Пропуск битой строки JSONL %s:%d: %s",
-                        self.path,
-                        line_number,
-                        exc,
-                    )
+            fcntl.flock(state_file.fileno(), fcntl.LOCK_SH)
+            try:
+                stat = os.fstat(state_file.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                if identity != self._file_identity or stat.st_size < self._read_offset:
+                    self.exported_links.clear()
+                    self.exported_ids.clear()
+                    self.recent_text_hashes.clear()
+                    self._text_hash_created_at.clear()
+                    self._file_identity = identity
+                    self._read_offset = 0
+                    self._line_number = 0
+                state_file.seek(self._read_offset)
+                while True:
+                    line = state_file.readline()
+                    if not line:
+                        break
+                    if not line.endswith('\n'):
+                        # Legacy files may lack a final newline. An incomplete
+                        # event remains unread until the writer finishes it.
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            break
+                    else:
+                        event = None
+                    self._read_offset = state_file.tell()
+                    self._line_number += 1
+                    if not line.strip():
+                        continue
+                    try:
+                        self._restore_event(
+                            event if event is not None else json.loads(line), cutoff
+                        )
+                    except (
+                        json.JSONDecodeError,
+                        TypeError,
+                        ValueError,
+                        KeyError,
+                    ) as exc:
+                        logging.warning(
+                            "Пропуск битой строки JSONL %s:%d: %s",
+                            self.path,
+                            self._line_number,
+                            exc,
+                        )
+            finally:
+                fcntl.flock(state_file.fileno(), fcntl.LOCK_UN)
 
     def _restore_event(
         self,
@@ -129,6 +169,14 @@ class JsonlDedupeState:
             # Other worker processes may have appended since this instance
             # started. Replaying is idempotent and keeps JSONL as the authority.
             self._restore()
+            now = datetime.now(timezone.utc)
+            if now >= self._next_expiry_prune:
+                cutoff = now - self.ttl
+                for key, created_at in tuple(self._text_hash_created_at.items()):
+                    if created_at < cutoff:
+                        self._text_hash_created_at.pop(key, None)
+                        self.recent_text_hashes.discard(key)
+                self._next_expiry_prune = now + timedelta(hours=1)
             if post_link in self.exported_links or (
                 vacancy_id is not None and vacancy_id in self.exported_ids
             ):
@@ -180,14 +228,20 @@ class JsonlDedupeState:
         serialized = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
 
         with self._lock:
-            with self.path.open("a", encoding="utf-8") as state_file:
+            with self.path.open("ab+") as state_file:
                 fcntl.flock(state_file.fileno(), fcntl.LOCK_EX)
                 try:
-                    state_file.write(serialized + "\n")
+                    state_file.seek(0, 2)
+                    if state_file.tell():
+                        state_file.seek(-1, 2)
+                        if state_file.read(1) != b'\n':
+                            state_file.write(b'\n')
+                    state_file.write((serialized + "\n").encode('utf-8'))
                     state_file.flush()
-                    __import__('os').fsync(state_file.fileno())
+                    os.fsync(state_file.fileno())
                 finally:
                     fcntl.flock(state_file.fileno(), fcntl.LOCK_UN)
+            self._restore()
             self.exported_links.add(post_link)
             if vacancy_id is not None:
                 self.exported_ids.add(vacancy_id)

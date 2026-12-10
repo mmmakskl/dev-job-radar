@@ -103,6 +103,8 @@ _FORMATTED_WORKSHEET_IDS: set[int] = set()
 _EXPORT_LOCK = threading.Lock()
 _GOOGLE_MAX_ATTEMPTS = 3
 _RETRYABLE_GOOGLE_STATUS_CODES = {429, 500, 502, 503, 504}
+SHEETS_READ_DEADLINE_SECONDS = 45
+SHEETS_HTTP_TIMEOUT_SECONDS = (5, 10)
 
 
 def _format_datetime(value: datetime | None) -> str:
@@ -476,6 +478,7 @@ def _export_locked(
     published_at: datetime,
 ) -> bool:
     gc = gspread.service_account(filename=config.GOOGLE_CREDENTIALS_PATH)
+    gc.set_timeout(SHEETS_HTTP_TIMEOUT_SECONDS)
     spreadsheet = gc.open_by_url(config.GOOGLE_SHEET_URL)
     full_sheet = _get_or_create_worksheet(
         spreadsheet, config.GOOGLE_SHEET_FULL_TITLE, FULL_HEADERS, full=True
@@ -524,6 +527,7 @@ def _export_locked(
 def _get_existing_links_sync() -> set[str]:
     """Загружает ссылки из legacy первого листа для обратной совместимости."""
     gc = gspread.service_account(filename=config.GOOGLE_CREDENTIALS_PATH)
+    gc.set_timeout(SHEETS_HTTP_TIMEOUT_SECONDS)
     spreadsheet = gc.open_by_url(config.GOOGLE_SHEET_URL)
     worksheet = spreadsheet.sheet1
     return {link.strip() for link in worksheet.col_values(2) if link.strip()}
@@ -533,12 +537,49 @@ async def get_existing_links() -> set[str]:
     """Один раз загружает ссылки из старого листа."""
     if not config.GOOGLE_SHEET_URL:
         raise RuntimeError("GOOGLE_SHEET_URL не настроен в .env файле")
-    links = await _run_google_operation(
-        _get_existing_links_sync,
-        'reading legacy links',
-    )
+    try:
+        links = await asyncio.wait_for(
+            _run_google_operation(_get_existing_links_sync, 'reading legacy links'),
+            timeout=SHEETS_READ_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError as error:
+        raise TimeoutError('legacy Sheets read deadline exceeded') from error
     logging.info("Загружено legacy-ссылок из Google Таблицы: %d", len(links))
     return links
+
+
+async def export_to_google_sheet_once(
+    *,
+    vacancy_id: str,
+    post_link: str,
+    channel_name: str,
+    data: VacancyAnalysis,
+    raw_text: str,
+    published_at: datetime,
+) -> str:
+    """Attempt the optional projection once; an exception may follow a write."""
+    if not data.is_match:
+        return 'failed'
+    if not config.GOOGLE_SHEET_URL:
+        logging.error('Google Sheets projection is not configured')
+        return 'failed'
+    try:
+        saved = await asyncio.to_thread(
+            _export_to_sheets_sync,
+            vacancy_id=vacancy_id,
+            post_link=post_link,
+            channel_name=channel_name,
+            data=data,
+            raw_text=raw_text,
+            published_at=published_at,
+        )
+        if saved:
+            logging.info("Вакансия записана в полный и краткий листы")
+            return 'exported'
+        return 'uncertain'
+    except Exception as error:
+        logging.error('Google Sheets projection uncertain: %s', type(error).__name__)
+        return 'uncertain'
 
 
 async def append_to_google_sheet(
@@ -550,31 +591,15 @@ async def append_to_google_sheet(
     raw_text: str,
     published_at: datetime,
 ) -> bool:
-    """Асинхронно дозаписывает вакансию в оба новых листа."""
-    if not data.is_match:
-        return False
-    if not config.GOOGLE_SHEET_URL:
-        logging.error("GOOGLE_SHEET_URL не настроен в .env файле")
-        return False
-    try:
-        saved = await _run_google_operation(
-            lambda: _export_to_sheets_sync(
-                vacancy_id=vacancy_id,
-                post_link=post_link,
-                channel_name=channel_name,
-                data=data,
-                raw_text=raw_text,
-                published_at=published_at,
-            ),
-            'saving vacancy',
+    """Compatibility wrapper for callers expecting a boolean result."""
+    return (
+        await export_to_google_sheet_once(
+            vacancy_id=vacancy_id,
+            post_link=post_link,
+            channel_name=channel_name,
+            data=data,
+            raw_text=raw_text,
+            published_at=published_at,
         )
-        if saved:
-            logging.info("Вакансия записана в полный и краткий листы")
-        return saved
-    except Exception as exc:
-        logging.exception(
-            "Ошибка записи вакансии в Google Sheets (%s): %s",
-            type(exc).__name__,
-            exc,
-        )
-        return False
+        == 'exported'
+    )

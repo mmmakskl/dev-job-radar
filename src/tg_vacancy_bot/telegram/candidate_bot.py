@@ -434,12 +434,14 @@ class CandidateBot:
             }
         return {'type': 'commands'}
 
-    def _max_older_days(self, user_id: int) -> int:
+    async def _max_older_days(self, user_id: int) -> int:
         if self.registry is None:
             return 30
         dates = [
             self.store._trusted_published_datetime(match.published_at)
-            for match in self.registry.list_personal_matches(user_id)
+            for match in await asyncio.to_thread(
+                self.registry.list_personal_matches, user_id
+            )
         ]
         ages = [
             (datetime.now(timezone.utc) - value).days
@@ -449,7 +451,7 @@ class CandidateBot:
         return max(30, min(3650, max(ages, default=0)))
 
     async def _personal_feed(self, user_id: int) -> None:
-        state = self.store.get_active_profile_state(user_id)
+        state = await asyncio.to_thread(self.store.get_active_profile_state, user_id)
         if state != 'single':
             message = (
                 'Выберите один активный профиль: раньше было активно несколько.'
@@ -471,7 +473,7 @@ class CandidateBot:
         rows.append([{'text': 'Ввести свой срок', 'callback_data': 'f:custom'}])
         await self.api.send_message(
             user_id,
-            f"Выберите срок профильной выдачи. «Ранее» покажет совпадения старше 24 часов и не старше выбранного срока. Доступно от 2 до {self._max_older_days(user_id)} дней.",
+            f"Выберите срок профильной выдачи. «Ранее» покажет совпадения старше 24 часов и не старше выбранного срока. Доступно от 2 до {await self._max_older_days(user_id)} дней.",
             reply_markup={'inline_keyboard': rows},
         )
 
@@ -485,7 +487,8 @@ class CandidateBot:
                     user_id, 'Персональная выдача пока недоступна.'
                 )
             return False
-        profile = self.store.get_active_profile(user_id)
+        profile = await asyncio.to_thread(self.store.get_active_profile, user_id)
+        older_days = 7
         if bucket in {'for_me', 'new', 'older', 'undated'} and profile is None:
             if message_id is None:
                 await self._personal_feed(user_id)
@@ -507,7 +510,8 @@ class CandidateBot:
                 )
             now = datetime.now(timezone.utc)
             cutoff = now - timedelta(hours=24)
-            older_cutoff = now - timedelta(days=self.store.get_older_days(user_id))
+            older_days = await asyncio.to_thread(self.store.get_older_days, user_id)
+            older_cutoff = now - timedelta(days=older_days)
             if bucket != 'for_me':
                 matches = [
                     match
@@ -561,16 +565,22 @@ class CandidateBot:
                     match.callback_key,
                 )
         elif bucket == 'saved':
-            days = self.store.get_older_days(user_id)
+            days = await asyncio.to_thread(self.store.get_older_days, user_id)
             cards = [
                 (vacancy_text(vacancy), vacancy.callback_key)
-                for vacancy in self.store.list_for_user(
-                    user_id, bucket, older_days=days
+                for vacancy in await asyncio.to_thread(
+                    self.store.list_for_user, user_id, bucket, older_days=days
                 )
             ]
             total = len(cards)
             selected_card = cards[index] if 0 <= index < total else None
         else:
+            return False
+        if (
+            bucket in {'for_me', 'new', 'older', 'undated'}
+            and (await asyncio.to_thread(self.store.get_active_profile, user_id))
+            != profile
+        ):
             return False
         if not total:
             if message_id is not None:
@@ -582,7 +592,7 @@ class CandidateBot:
                     if bucket == 'for_me'
                     else {
                         'new': 'Новых подтверждённых совпадений за последние 24 часа нет.',
-                        'older': f"Подтверждённых совпадений за {_days_label(self.store.get_older_days(user_id))} нет.",
+                        'older': f"Подтверждённых совпадений за {_days_label(older_days)} нет.",
                         'undated': 'Подтверждённых совпадений без достоверной даты нет.',
                         'saved': 'Сохранённых вакансий пока нет. Сохраняйте интересные карточки кнопкой «Сохранить».',
                     }[bucket]
@@ -688,7 +698,9 @@ class CandidateBot:
             if not token:
                 await self.api.send_message(chat_id, 'Вход на сайт пока не настроен.')
                 return
-            code = self.store.issue_web_login_code(user_id, token)
+            code = await asyncio.to_thread(
+                self.store.issue_web_login_code, user_id, token
+            )
             site_url = os.getenv('CANDIDATE_MINIAPP_URL', '').strip()
             parsed_url = urlsplit(site_url)
             site_line = (
@@ -738,12 +750,16 @@ class CandidateBot:
             await self._show_browser(user_id, 'undated')
             return
         if text in {'Отмена', '/cancel'}:
-            draft = self.store.get_profile_draft(user_id)
+            draft = await asyncio.to_thread(self.store.get_profile_draft, user_id)
             if draft is None:
                 await self.api.send_message(user_id, 'Нет активной настройки профиля.')
                 return
-            self.store.finish_profile_draft(
-                user_id, draft['token'], draft['revision'], save=False
+            await asyncio.to_thread(
+                self.store.finish_profile_draft,
+                user_id,
+                draft['token'],
+                draft['revision'],
+                save=False,
             )
             if isinstance(draft.get('message_id'), int):
                 try:
@@ -764,13 +780,16 @@ class CandidateBot:
         if text in {'Новые', '/new', 'Go · Новые · 24 часа'}:
             await self._show_browser(user_id, 'new')
             return
-        if self.store.take_custom_days_request(user_id):
+        if await asyncio.to_thread(self.store.take_custom_days_request, user_id):
             try:
                 days = int(text)
             except ValueError:
                 days = -1
-            if self.store.set_older_days(
-                user_id, days, max_days=self._max_older_days(user_id)
+            if await asyncio.to_thread(
+                self.store.set_older_days,
+                user_id,
+                days,
+                max_days=await self._max_older_days(user_id),
             ):
                 await self.api.send_message(
                     user_id,
@@ -779,13 +798,15 @@ class CandidateBot:
                 )
                 await self._show_browser(user_id, 'older')
             else:
-                self.store.request_custom_days(user_id)
+                await asyncio.to_thread(self.store.request_custom_days, user_id)
                 await self.api.send_message(
                     user_id,
-                    f"Введите целое число от 2 до {self._max_older_days(user_id)} дней.",
+                    f"Введите целое число от 2 до {await self._max_older_days(user_id)} дней.",
                 )
             return
-        if self.store.get_profile_draft(user_id) and text not in {
+        if await asyncio.to_thread(
+            self.store.get_profile_draft, user_id
+        ) and text not in {
             'Новые · 24 часа',
             'Go · Новые · 24 часа',
             'Сохранённые',
@@ -808,13 +829,19 @@ class CandidateBot:
         await self._show_browser(user_id, bucket)
 
     async def _can_save(self, user_id: int, key: str) -> bool:
-        with self.store._connect() as connection:
-            row = connection.execute(
-                'SELECT v.vacancy_id FROM vacancies v WHERE v.callback_key=? AND '
-                '(v.go_visible=1 OR EXISTS(SELECT 1 FROM user_saved_vacancies s '
-                'WHERE s.vacancy_id=v.vacancy_id AND s.telegram_user_id=?))',
-                (key, user_id),
-            ).fetchone()
+        def visible_card() -> bool:
+            with self.store._connect() as connection:
+                return (
+                    connection.execute(
+                        'SELECT v.vacancy_id FROM vacancies v WHERE v.callback_key=? AND '
+                        '(v.go_visible=1 OR EXISTS(SELECT 1 FROM user_saved_vacancies s '
+                        'WHERE s.vacancy_id=v.vacancy_id AND s.telegram_user_id=?))',
+                        (key, user_id),
+                    ).fetchone()
+                    is not None
+                )
+
+        row = await asyncio.to_thread(visible_card)
         if row:
             return True
         if user_id in self.allowed_user_ids and self.registry is not None:
@@ -876,7 +903,7 @@ class CandidateBot:
                 index = int(parts[-1])
             except ValueError:
                 index = -1
-            profile = self.store.get_active_profile(user_id)
+            profile = await asyncio.to_thread(self.store.get_active_profile, user_id)
             current = (
                 len(parts) == 3
                 and parts[1] == 'saved'
@@ -909,8 +936,11 @@ class CandidateBot:
                 days = int(parts[2])
             except ValueError:
                 days = -1
-            valid = self.store.set_older_days(
-                user_id, days, max_days=self._max_older_days(user_id)
+            valid = await asyncio.to_thread(
+                self.store.set_older_days,
+                user_id,
+                days,
+                max_days=await self._max_older_days(user_id),
             )
             await self.api.answer_callback_query(
                 callback_id, 'Срок сохранён.' if valid else 'Недопустимый срок.'
@@ -924,11 +954,11 @@ class CandidateBot:
                 await self._show_browser(user_id, 'older')
             return
         if parts == ['f', 'custom']:
-            self.store.request_custom_days(user_id)
+            await asyncio.to_thread(self.store.request_custom_days, user_id)
             await self.api.answer_callback_query(callback_id, 'Введите число дней.')
             await self.api.send_message(
                 user_id,
-                f"Введите срок от 2 до {self._max_older_days(user_id)} дней. Значение сохранится для следующих запусков.",
+                f"Введите срок от 2 до {await self._max_older_days(user_id)} дней. Значение сохранится для следующих запусков.",
             )
             return
         if parts[0] in {'p', 'w'}:
@@ -938,14 +968,25 @@ class CandidateBot:
                 if parts == ['p', 'resume'] and isinstance(
                     source_message.get('message_id'), int
                 ):
-                    draft = self.store.get_profile_draft(user_id)
+                    draft = await asyncio.to_thread(
+                        self.store.get_profile_draft, user_id
+                    )
                     if draft is not None:
                         draft['message_id'] = source_message['message_id']
-                        self.store.put_profile_draft(user_id, draft, draft['revision'])
+                        await asyncio.to_thread(
+                            self.store.put_profile_draft,
+                            user_id,
+                            draft,
+                            draft['revision'],
+                        )
                 valid = await self._profile_callback(user_id, parts)
             except (ValueError, KeyError, TypeError):
                 valid = False
-            if not valid and parts[0] == 'w' and self.store.get_profile_draft(user_id):
+            if (
+                not valid
+                and parts[0] == 'w'
+                and await asyncio.to_thread(self.store.get_profile_draft, user_id)
+            ):
                 await self._show_draft(user_id)
             elif not valid:
                 await self.api.send_message(
@@ -956,8 +997,8 @@ class CandidateBot:
         # Legacy status, search, and complaint callback payloads are deliberately
         # unsupported and can never write to personal data.
         if len(parts) == 3 and parts[0] == 'v' and parts[1] == 's':
-            saved = await self._can_save(user_id, parts[2]) and self.store.save_vacancy(
-                user_id, parts[2]
+            saved = await self._can_save(user_id, parts[2]) and await asyncio.to_thread(
+                self.store.save_vacancy, user_id, parts[2]
             )
             await self.api.answer_callback_query(
                 callback_id, 'Сохранено.' if saved else 'Вакансия недоступна.'
@@ -1153,7 +1194,7 @@ class CandidateBot:
     async def _profiles(
         self, user_id: int, *, message_id: int | None = None, notice: str = ''
     ) -> None:
-        profiles = self.store.list_profiles(user_id)
+        profiles = await asyncio.to_thread(self.store.list_profiles, user_id)
         rows = []
         for profile in profiles:
             valid_role = role_path(profile.role_id) == (
@@ -1183,9 +1224,9 @@ class CandidateBot:
                 ]
             )
         rows.append([{'text': 'Создать профиль', 'callback_data': 'p:new'}])
-        if self.store.get_profile_draft(user_id):
+        if await asyncio.to_thread(self.store.get_profile_draft, user_id):
             rows.append([{'text': 'Продолжить черновик', 'callback_data': 'p:resume'}])
-        state = self.store.get_active_profile_state(user_id)
+        state = await asyncio.to_thread(self.store.get_active_profile_state, user_id)
         status = {
             'ambiguous': 'Раньше были активны несколько профилей. Выберите один активный профиль ниже.',
             'none': 'Активный профиль не выбран. Это не ограничивает общий сбор вакансий.',
@@ -1251,9 +1292,9 @@ class CandidateBot:
                 }
             ],
         ]
-        if self.store.get_active_profile(user_id) == profile and (
-            profile.role_id or profile.direction_id == 'onec'
-        ):
+        if await asyncio.to_thread(
+            self.store.get_active_profile, user_id
+        ) == profile and (profile.role_id or profile.direction_id == 'onec'):
             if list_templates(profile):
                 rows.append(
                     [
@@ -1285,7 +1326,7 @@ class CandidateBot:
         *,
         wizard: str = 'basic',
     ) -> None:
-        if not self.store.get_profile_draft(user_id):
+        if not await asyncio.to_thread(self.store.get_profile_draft, user_id):
             values = (
                 {
                     k: getattr(profile, k)
@@ -1337,7 +1378,8 @@ class CandidateBot:
                     if item and item not in visible:
                         visible.append(item)
                 preferences['stacks'] = visible
-            self.store.put_profile_draft(
+            await asyncio.to_thread(
+                self.store.put_profile_draft,
                 user_id,
                 {
                     'token': uuid.uuid4().hex[:12],
@@ -1354,12 +1396,14 @@ class CandidateBot:
                 },
             )
         elif wizard == 'advanced':
-            draft = self.store.get_profile_draft(user_id)
+            draft = await asyncio.to_thread(self.store.get_profile_draft, user_id)
             draft['wizard'] = 'advanced'
             draft['step'] = self._advanced_steps(draft['values'])[0]
             revision = draft['revision']
             draft['revision'] += 1
-            self.store.put_profile_draft(user_id, draft, revision)
+            await asyncio.to_thread(
+                self.store.put_profile_draft, user_id, draft, revision
+            )
         await self._show_draft(user_id)
 
     @staticmethod
@@ -1391,7 +1435,7 @@ class CandidateBot:
         return steps
 
     async def _show_draft(self, user_id: int) -> None:
-        draft = self.store.get_profile_draft(user_id)
+        draft = await asyncio.to_thread(self.store.get_profile_draft, user_id)
         if draft is None:
             await self._profiles(user_id)
             return
@@ -1516,13 +1560,17 @@ class CandidateBot:
                 message_id = sent.get('message_id')
                 if isinstance(message_id, int):
                     draft['message_id'] = message_id
-                    self.store.put_profile_draft(user_id, draft, draft['revision'])
+                    await asyncio.to_thread(
+                        self.store.put_profile_draft, user_id, draft, draft['revision']
+                    )
         except BotApiError:
             sent = await self.api.send_message(user_id, text, reply_markup=reply_markup)
             message_id = sent.get('message_id')
             if isinstance(message_id, int):
                 draft['message_id'] = message_id
-                self.store.put_profile_draft(user_id, draft, draft['revision'])
+                await asyncio.to_thread(
+                    self.store.put_profile_draft, user_id, draft, draft['revision']
+                )
 
     @staticmethod
     def _required_skills_hint(values: dict) -> str:
@@ -1668,7 +1716,7 @@ class CandidateBot:
         draft['step'] = steps[max(steps.index(draft['step']) - 1, 0)]
 
     async def _draft_text(self, user_id: int, text: str) -> None:
-        draft = self.store.get_profile_draft(user_id)
+        draft = await asyncio.to_thread(self.store.get_profile_draft, user_id)
         step = draft['step']
         try:
             if step in {
@@ -1713,12 +1761,16 @@ class CandidateBot:
             draft['input_prompt'] = ''
             revision = draft['revision']
             draft['revision'] += 1
-            self.store.put_profile_draft(user_id, draft, revision)
+            await asyncio.to_thread(
+                self.store.put_profile_draft, user_id, draft, revision
+            )
         except ValueError as error:
             revision = draft['revision']
             draft['error'] = str(error)
             draft['revision'] += 1
-            self.store.put_profile_draft(user_id, draft, revision)
+            await asyncio.to_thread(
+                self.store.put_profile_draft, user_id, draft, revision
+            )
         await self._show_draft(user_id)
 
     async def _profile_callback(self, user_id: int, parts: list[str]) -> bool:
@@ -1729,7 +1781,7 @@ class CandidateBot:
             await self._show_draft(user_id)
             return True
         if parts[0] == 'w':
-            draft = self.store.get_profile_draft(user_id)
+            draft = await asyncio.to_thread(self.store.get_profile_draft, user_id)
             if (
                 len(parts) < 4
                 or draft is None
@@ -1747,17 +1799,25 @@ class CandidateBot:
                     draft['wizard'] = 'advanced'
                     draft['step'] = self._advanced_steps(draft['values'])[0]
                     draft['revision'] += 1
-                    if not self.store.put_profile_draft(user_id, draft, revision):
+                    if not await asyncio.to_thread(
+                        self.store.put_profile_draft, user_id, draft, revision
+                    ):
                         return False
                     await self._show_draft(user_id)
                     return True
                 if action == 'save' and step == 'preview':
                     if draft.get('profile_id') is None:
                         draft['values']['name'] = _profile_name(draft['values'])
-                    if not self.store.put_profile_draft(user_id, draft, revision):
+                    if not await asyncio.to_thread(
+                        self.store.put_profile_draft, user_id, draft, revision
+                    ):
                         return False
-                result = self.store.finish_profile_draft(
-                    user_id, parts[1], revision, save=action == 'save'
+                result = await asyncio.to_thread(
+                    self.store.finish_profile_draft,
+                    user_id,
+                    parts[1],
+                    revision,
+                    save=action == 'save',
                 )
                 if not result:
                     return False
@@ -1884,13 +1944,15 @@ class CandidateBot:
             else:
                 return False
             draft['revision'] += 1
-            if not self.store.put_profile_draft(user_id, draft, revision):
+            if not await asyncio.to_thread(
+                self.store.put_profile_draft, user_id, draft, revision
+            ):
                 return False
             await self._show_draft(user_id)
             return True
         if len(parts) not in {4, 5}:
             return False
-        profile = self.store.get_profile(user_id, parts[2])
+        profile = await asyncio.to_thread(self.store.get_profile, user_id, parts[2])
         if profile is None or parts[3] != str(profile.version):
             return False
         action = parts[1]
@@ -1915,7 +1977,9 @@ class CandidateBot:
             )
             return True
         if action == 'confirm':
-            if not self.store.delete_profile(user_id, profile.profile_id):
+            if not await asyncio.to_thread(
+                self.store.delete_profile, user_id, profile.profile_id
+            ):
                 return False
             await self.api.send_message(
                 user_id, 'Профиль удалён. Для новой выдачи выберите активный профиль.'
@@ -1923,7 +1987,9 @@ class CandidateBot:
             await self._profiles(user_id)
             return True
         if action == 'activate':
-            selected = self.store.activate_profile(user_id, profile.profile_id)
+            selected = await asyncio.to_thread(
+                self.store.activate_profile, user_id, profile.profile_id
+            )
             if selected is None:
                 return False
             await self.api.send_message(
@@ -1933,7 +1999,10 @@ class CandidateBot:
             await self._profiles(user_id)
             return True
         if action == 'template' and len(parts) == 5:
-            if self.store.get_active_profile(user_id) != profile:
+            if (
+                await asyncio.to_thread(self.store.get_active_profile, user_id)
+                != profile
+            ):
                 return False
             templates = list_templates(profile)
             index = int(parts[4])
@@ -1941,7 +2010,8 @@ class CandidateBot:
                 return False
             template = templates[index]
             query = compose_query(template.id, profile)
-            profile = self.store.update_profile(
+            profile = await asyncio.to_thread(
+                self.store.update_profile,
                 user_id,
                 profile.profile_id,
                 expected_version=profile.version,
@@ -1960,17 +2030,24 @@ class CandidateBot:
         elif action == 'advanced':
             await self._start_draft(user_id, profile, wizard='advanced')
         elif action == 'toggle':
-            profile = (
-                self.store.update_profile(
+            if (
+                profile.is_active
+                and await asyncio.to_thread(
+                    self.store.get_active_profile_state, user_id
+                )
+                == 'single'
+            ):
+                profile = await asyncio.to_thread(
+                    self.store.update_profile,
                     user_id,
                     profile.profile_id,
                     expected_version=profile.version,
                     is_active=False,
                 )
-                if profile.is_active
-                and self.store.get_active_profile_state(user_id) == 'single'
-                else self.store.activate_profile(user_id, profile.profile_id)
-            )
+            else:
+                profile = await asyncio.to_thread(
+                    self.store.activate_profile, user_id, profile.profile_id
+                )
             if profile is None:
                 return False
             await self._show_profile(user_id, profile)
@@ -1980,7 +2057,10 @@ class CandidateBot:
             else:
                 await self.search.preview(user_id, profile)
         elif action == 'templates':
-            if self.store.get_active_profile(user_id) != profile:
+            if (
+                await asyncio.to_thread(self.store.get_active_profile, user_id)
+                != profile
+            ):
                 return False
             rows = [
                 [

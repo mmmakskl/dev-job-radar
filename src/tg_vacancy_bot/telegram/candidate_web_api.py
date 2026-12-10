@@ -6,9 +6,10 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import time
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -24,7 +25,6 @@ from tg_vacancy_bot.candidate_catalog import (
     validate_profile_path,
 )
 from tg_vacancy_bot.models import NOT_SPECIFIED
-from tg_vacancy_bot.profile_matcher import match_candidate_filters
 from tg_vacancy_bot.premium_search.settings import catalog_search_allowed
 from tg_vacancy_bot.premium_search.store import PremiumSearchStore
 from tg_vacancy_bot.premium_search.templates import compose_query, list_templates
@@ -36,6 +36,7 @@ PREFIX = '/api/v1/candidate'
 INIT_DATA_MAX_AGE = 24 * 60 * 60
 WEB_SESSION_COOKIE = 'candidate_session'
 WEB_SESSION_AGE = 7 * 24 * 60 * 60
+FEED_MATCH_BATCH = 64
 
 
 class BrowserCodeInput(BaseModel):
@@ -478,59 +479,71 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
         vacancy_languages: list[Literal['ru', 'en', 'other']] = Query(default=[]),
         owner: int = Depends(user_id),
     ):
-        if candidates().get_active_profile(owner) is None:
-            return {'items': [], 'total': 0, 'offset': offset, 'limit': limit}
+        profile = candidates().get_active_profile(owner)
+        base = {
+            'profile_id': profile.profile_id if profile else None,
+            'profile_version': profile.version if profile else None,
+            'state': 'ready',
+            'items': [],
+            'total': 0,
+            'offset': offset,
+            'limit': limit,
+        }
+        if profile is None:
+            if candidates().get_active_profile_state(owner) == 'ambiguous':
+                base['state'] = 'updating'
+            return base
+        reg = registry()
+        # Fill a bounded number of immutable-version cache rows per request.
+        # A partial cache must never be presented as the selected profile's feed.
+        try:
+            reg.list_personal_matches(
+                owner, limit=0, match_batch_limit=FEED_MATCH_BATCH
+            )
+            complete = reg.personal_matching_complete(
+                owner, profile.profile_id, profile.version
+            )
+        except sqlite3.OperationalError:
+            return {**base, 'state': 'updating'}
+        if not complete:
+            return {**base, 'state': 'updating'}
         filters = {
             'candidate_filter_version': 1,
             'formats': formats,
             'geography': geography,
             'vacancy_languages': vacancy_languages,
         }
-        filtered = bool(formats or geography or vacancy_languages)
-        if bucket == 'all' and not filtered:
-            matches = registry().list_personal_matches(
-                owner, limit=limit, offset=offset
+        try:
+            matches, total = reg.personal_feed_page(
+                profile,
+                bucket=bucket,
+                filters=filters,
+                now=datetime.now(timezone.utc),
+                older_days=(
+                    candidates().get_older_days(owner) if bucket == 'older' else 7
+                ),
+                limit=limit,
+                offset=offset,
             )
-            total = registry().count_personal_matches(owner)
-        else:
-            now = datetime.now(timezone.utc)
-            recent = now - timedelta(hours=24)
-            older = now - timedelta(days=candidates().get_older_days(owner))
-            available = registry().list_personal_matches(owner)
-            matches = []
-            for match in available:
-                if (
-                    filtered
-                    and match_candidate_filters(match.analysis, filters).status
-                    == 'no_match'
-                ):
-                    continue
-                if bucket == 'all':
-                    matches.append(match)
-                    continue
-                published = candidates()._trusted_published_datetime(match.published_at)
-                if (
-                    (bucket == 'undated' and published is None)
-                    or (
-                        bucket == 'new'
-                        and published is not None
-                        and recent <= published <= now
-                    )
-                    or (
-                        bucket == 'older'
-                        and published is not None
-                        and older <= published < recent
-                    )
-                ):
-                    matches.append(match)
-            total = len(matches)
-            matches = matches[offset : offset + limit]
+        except sqlite3.OperationalError:
+            return {**base, 'state': 'updating'}
+        current = candidates().get_active_profile(owner)
+        if current is None or (current.profile_id, current.version) != (
+            profile.profile_id,
+            profile.version,
+        ):
+            return {**base, 'state': 'updating'}
         saved = {item.vacancy_id for item in candidates().list_for_user(owner, 'saved')}
+        latest = candidates().get_active_profile(owner)
+        if latest is None or (latest.profile_id, latest.version) != (
+            profile.profile_id,
+            profile.version,
+        ):
+            return {**base, 'state': 'updating'}
         return {
+            **base,
             'items': [_match_view(match, saved) for match in matches],
             'total': total,
-            'offset': offset,
-            'limit': limit,
         }
 
     @app.get(PREFIX + '/feed/settings')

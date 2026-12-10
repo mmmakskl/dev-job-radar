@@ -1,4 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
+from threading import Barrier
+from time import sleep
+
 from fastapi.testclient import TestClient
+
+from tg_vacancy_bot.admin import api as admin_api
 
 from tg_vacancy_bot.admin.api import create_app
 from tg_vacancy_bot.admin.control import claim_action, finish_action
@@ -85,6 +92,124 @@ def test_login_throttle_and_host_validation(tmp_path, monkeypatch) -> None:
     assert throttled.headers['Retry-After'] == '900'
     assert (
         client.get('/healthz', headers={'Host': 'attacker.example'}).status_code == 400
+    )
+
+
+def test_simultaneous_guesses_reserve_only_five_attempts(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path, monkeypatch)
+    barrier = Barrier(8)
+    original_compare = admin_api.hmac.compare_digest
+
+    def slow_compare(left, right):
+        if left == 'wrong' and right == 'test-password':
+            sleep(0.05)
+        return original_compare(left, right)
+
+    monkeypatch.setattr(admin_api.hmac, 'compare_digest', slow_compare)
+
+    def guess(_):
+        barrier.wait(timeout=5)
+        return client.post('/api/v1/auth/login', json={'password': 'wrong'}).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(guess, range(8)))
+    assert sorted(statuses) == [401] * 5 + [429] * 3
+
+
+def test_login_limit_is_shared_across_app_instances(tmp_path, monkeypatch) -> None:
+    first = _client(tmp_path, monkeypatch)
+    second = TestClient(create_app(str(tmp_path)))
+    for index in range(5):
+        client = first if index % 2 else second
+        assert (
+            client.post('/api/v1/auth/login', json={'password': 'wrong'}).status_code
+            == 401
+        )
+    assert (
+        first.post('/api/v1/auth/login', json={'password': 'test-password'}).status_code
+        == 429
+    )
+
+
+def test_logout_revokes_copied_cookie_across_app_instances(
+    tmp_path, monkeypatch
+) -> None:
+    first = _client(tmp_path, monkeypatch)
+    csrf = _login(first)
+    copied = TestClient(create_app(str(tmp_path)))
+    copied.cookies.set('admin_session', first.cookies['admin_session'])
+    copied.cookies.set('admin_csrf', csrf)
+    assert copied.get('/api/v1/auth/status').json()['authenticated'] is True
+    assert (
+        first.post('/api/v1/auth/logout', headers={'X-CSRF-Token': csrf}).status_code
+        == 200
+    )
+    assert copied.get('/api/v1/auth/status').json()['authenticated'] is False
+    assert copied.get('/api/v1/settings').status_code == 401
+
+
+def test_legacy_signed_cookie_is_rejected_after_session_migration(
+    tmp_path, monkeypatch
+) -> None:
+    client = _client(tmp_path, monkeypatch)
+    payload = admin_api._b64(json.dumps({'exp': 4_000_000_000, 'csrf': 'old'}).encode())
+    client.cookies.set(
+        'admin_session',
+        f'{payload}.{admin_api._sign(payload, "session-secret-for-tests")}',
+    )
+    assert client.get('/api/v1/auth/status').json()['authenticated'] is False
+    assert client.get('/api/v1/settings').status_code == 401
+
+
+def test_password_change_revokes_all_existing_sessions(tmp_path, monkeypatch) -> None:
+    first = _client(tmp_path, monkeypatch)
+    _login(first)
+    second = TestClient(create_app(str(tmp_path)))
+    _login(second)
+    monkeypatch.setenv('ADMIN_PASSWORD', 'new-password')
+    assert first.get('/api/v1/auth/status').json()['authenticated'] is False
+    assert second.get('/api/v1/settings').status_code == 401
+    assert (
+        second.post('/api/v1/auth/login', json={'password': 'new-password'}).status_code
+        == 200
+    )
+    monkeypatch.setenv('ADMIN_PASSWORD', 'test-password')
+    assert second.get('/api/v1/auth/status').json()['authenticated'] is False
+
+
+def test_session_expires_at_exact_ttl_boundary(tmp_path, monkeypatch) -> None:
+    clock = [1_000_000.0]
+    monkeypatch.setattr(admin_api.time, 'time', lambda: clock[0])
+    client = _client(tmp_path, monkeypatch)
+    _login(client)
+    clock[0] += admin_api.SESSION_MAX_AGE - 0.01
+    assert client.get('/api/v1/auth/status').json()['authenticated'] is True
+    clock[0] += 0.01
+    assert client.get('/api/v1/auth/status').json()['authenticated'] is False
+
+
+def test_login_limit_reopens_at_exact_window_boundary(tmp_path, monkeypatch) -> None:
+    clock = [1_000_000.0]
+    monkeypatch.setattr(admin_api.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(admin_api.time, 'monotonic', lambda: clock[0])
+    client = _client(tmp_path, monkeypatch)
+    for _ in range(5):
+        assert (
+            client.post('/api/v1/auth/login', json={'password': 'wrong'}).status_code
+            == 401
+        )
+    assert (
+        client.post(
+            '/api/v1/auth/login', json={'password': 'test-password'}
+        ).status_code
+        == 429
+    )
+    clock[0] += 900
+    assert (
+        client.post(
+            '/api/v1/auth/login', json={'password': 'test-password'}
+        ).status_code
+        == 200
     )
 
 
