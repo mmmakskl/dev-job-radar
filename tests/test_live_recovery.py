@@ -17,6 +17,34 @@ from tg_vacancy_bot.llm.schemas import validate_analysis_result
 from tests.test_runtime_stability import _live_module
 
 
+def test_main_lease_blocks_delivery_after_cancel(tmp_path, monkeypatch):
+    from tg_vacancy_bot.telegram.delivery_gate import delivery_permission
+
+    live = _live_module(tmp_path, monkeypatch)
+    monkeypatch.setattr(live.config, 'MONITORING_ENABLED', True)
+    live.arm_live_guard(datetime.now(timezone.utc), ['jobs'])
+    entered = asyncio.Event()
+
+    async def run_until_cancelled(**_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(live, '_run_main', run_until_cancelled)
+
+    async def scenario():
+        running = asyncio.create_task(live.main())
+        await entered.wait()
+        assert live._delivery_hold().exists()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        live._delivery_hold().unlink()
+        async with delivery_permission(live._delivery_hold()) as allowed:
+            assert not allowed
+
+    asyncio.run(scenario())
+
+
 def _message(number: int, date: datetime):
     return SimpleNamespace(id=number, text=f'Go vacancy {number}', date=date)
 
@@ -480,6 +508,37 @@ def test_recovery_rejects_changed_source_set(tmp_path, monkeypatch):
                 max_messages=10,
             )
         )
+    assert live._delivery_hold().exists()
+
+
+def test_recovery_main_uses_configured_deadline_for_intake_drain(tmp_path, monkeypatch):
+    live = _live_module(tmp_path, monkeypatch)
+    at, _order, _statuses = _prepare_recovery_main(live, tmp_path, monkeypatch)
+    live.mark_backfill_required(at - timedelta(seconds=1))
+    original = live.finish_overflow_recovery
+    timeouts = []
+
+    async def capture(queue, *, timeout=60):
+        timeouts.append(timeout)
+        await original(queue, timeout=timeout)
+
+    monkeypatch.setattr(live, 'finish_overflow_recovery', capture)
+    asyncio.run(
+        asyncio.wait_for(
+            live.main(recover_overflow=True, replay_deadline_seconds=1800), timeout=1
+        )
+    )
+    assert timeouts == [1800]
+
+
+def test_recovery_intake_timeout_keeps_marker_and_hold(tmp_path, monkeypatch):
+    live = _live_module(tmp_path, monkeypatch)
+    live.mark_backfill_required(datetime(2026, 12, 10, tzinfo=timezone.utc))
+    queue = asyncio.Queue()
+    queue.put_nowait('unprocessed')
+    with pytest.raises(live.ProcessingIncomplete, match='replay_queue_drain_timeout'):
+        asyncio.run(live.finish_overflow_recovery(queue, timeout=0.01))
+    assert live._backfill_marker().exists()
     assert live._delivery_hold().exists()
     assert live._backfill_marker().exists()
 

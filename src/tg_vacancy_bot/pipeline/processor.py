@@ -23,6 +23,14 @@ KeywordFilter = Callable[[str], bool]
 AnalyzeText = Callable[[str], Awaitable[VacancyAnalysis | UniversalDecision | None]]
 AppendToSheet = Callable[..., Awaitable[bool | str]]
 NotifyVacancy = Callable[..., Awaitable[bool]]
+# The OpenAI SDK defaults to a ten-minute request timeout; two attempts can
+# therefore exceed twenty minutes. Stay below the two-hour claim expiry.
+CLAIM_WAIT_SECONDS = 1800.0
+CLAIM_POLL_SECONDS = 1.0
+
+
+def _claim_now() -> float:
+    return asyncio.get_running_loop().time()
 
 
 def _safe_analysis_failure_reason(reason: str | None) -> str:
@@ -222,30 +230,46 @@ class VacancyProcessor:
 
         text_hash = build_text_hash(raw_text)
         vacancy_id = build_vacancy_id(post_link)
-        if self.dedupe_state is not None and await asyncio.to_thread(
-            self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
+        claim = getattr(self.dedupe_state, 'claim', None)
+        if (
+            self.dedupe_state is not None
+            and not (require_complete and callable(claim))
+            and await asyncio.to_thread(
+                self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
+            )
         ):
             return self._skip_duplicate(
                 post_link, text_hash, vacancy_id, channel_name, published_at
             )
 
         claim_owner: str | None = None
-        claim = getattr(self.dedupe_state, 'claim', None)
         if callable(claim):
-            claim_task = asyncio.create_task(
-                asyncio.to_thread(claim, post_link, text_hash, vacancy_id)
-            )
-            try:
-                claim_owner = await asyncio.shield(claim_task)
-            except asyncio.CancelledError:
-                completed_owner = await claim_task
-                release = getattr(self.dedupe_state, 'release', None)
-                if completed_owner is not None and callable(release):
-                    await asyncio.to_thread(release, completed_owner)
-                raise
-            if claim_owner is None:
-                self._metric('skipped_duplicate', reason='duplicate_fingerprint')
-                return False
+            deadline = _claim_now() + CLAIM_WAIT_SECONDS
+            while True:
+                claim_task = asyncio.create_task(
+                    asyncio.to_thread(claim, post_link, text_hash, vacancy_id)
+                )
+                try:
+                    claim_owner = await asyncio.shield(claim_task)
+                except asyncio.CancelledError:
+                    while not claim_task.done():
+                        try:
+                            await asyncio.shield(claim_task)
+                        except asyncio.CancelledError:
+                            continue
+                    completed_owner = claim_task.result()
+                    release = getattr(self.dedupe_state, 'release', None)
+                    if completed_owner is not None and callable(release):
+                        await asyncio.to_thread(release, completed_owner)
+                    raise
+                if claim_owner is not None:
+                    break
+                if not require_complete:
+                    self._metric('skipped_duplicate', reason='duplicate_fingerprint')
+                    return False
+                if _claim_now() >= deadline:
+                    raise ProcessingIncomplete('dedupe_claim_inflight')
+                await asyncio.sleep(CLAIM_POLL_SECONDS)
 
         try:
             # A competing worker may have finished and released its claim after

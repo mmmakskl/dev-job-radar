@@ -1,12 +1,12 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const dataDir = '/tmp/dev-job-radar-e2e/admin';
-
 export default async function globalSetup(): Promise<void> {
-  await rm('/tmp/dev-job-radar-e2e', { recursive: true, force: true });
+  const fixtureDataDir = process.env.PLAYWRIGHT_FIXTURE_DATA_DIR;
+  if (!fixtureDataDir) throw new Error('Missing Playwright fixture data directory');
+  const dataDir = resolve(fixtureDataDir, 'admin');
   await mkdir(dataDir, { recursive: true });
   const now = new Date().toISOString();
   await writeFile(
@@ -43,8 +43,10 @@ export default async function globalSetup(): Promise<void> {
     {
       cwd: repositoryRoot,
       env: {
-        ...process.env,
-        DATA_DIR: '/tmp/dev-job-radar-e2e',
+        PATH: process.env.PATH,
+        NODE_ENV: 'test',
+        PYTHON_DOTENV_DISABLED: '1',
+        DATA_DIR: fixtureDataDir,
         PYTHONPATH: 'src',
       },
     },

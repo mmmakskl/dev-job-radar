@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from tg_vacancy_bot.llm.schemas import validate_analysis_result
 from tg_vacancy_bot.pipeline.dedupe_state import JsonlDedupeState
-from tg_vacancy_bot.pipeline.processor import VacancyProcessor
+from tg_vacancy_bot.pipeline.processor import ProcessingIncomplete, VacancyProcessor
 from tg_vacancy_bot.storage.vacancy_groups import VacancyGroupStore
 from tests.test_llm_schemas import valid_payload
 from tests.test_universal_analysis import _payload
@@ -56,6 +58,129 @@ class LateDuplicateState(DedupeStateSpy):
 
     def release(self, owner: str) -> None:
         self.released.append(owner)
+
+
+def test_replay_rejects_unfinished_competing_claim(tmp_path, monkeypatch):
+    from tg_vacancy_bot.pipeline.processor import build_text_hash, build_vacancy_id
+
+    monkeypatch.setattr('tg_vacancy_bot.pipeline.processor.CLAIM_WAIT_SECONDS', 0.15)
+    link = 'https://t.me/jobs/1'
+    state = JsonlDedupeState(tmp_path / 'state.jsonl', 30)
+    owner = state.claim(link, build_text_hash('Go job'), build_vacancy_id(link))
+    assert owner is not None
+    processor = VacancyProcessor(
+        keyword_filter=lambda _: True,
+        analyze_text=AsyncMock(),
+        append_to_sheet=AsyncMock(),
+        dedupe_state=state,
+    )
+    try:
+        with pytest.raises(ProcessingIncomplete, match='claim'):
+            asyncio.run(
+                processor.process_message(
+                    'Go job', 'Go job', link, None, 'jobs', require_complete=True
+                )
+            )
+    finally:
+        state.release(owner)
+
+
+def test_replay_waits_for_competing_claim_to_commit(tmp_path):
+    from tg_vacancy_bot.pipeline.processor import build_text_hash, build_vacancy_id
+
+    link = 'https://t.me/jobs/1'
+    text_hash = build_text_hash('Go job')
+    vacancy_id = build_vacancy_id(link)
+    state = JsonlDedupeState(tmp_path / 'state.jsonl', 30)
+    owner = state.claim(link, text_hash, vacancy_id)
+    assert owner is not None
+    processor = VacancyProcessor(
+        keyword_filter=lambda _: True,
+        analyze_text=AsyncMock(),
+        append_to_sheet=AsyncMock(),
+        dedupe_state=state,
+    )
+
+    async def run():
+        task = asyncio.create_task(
+            processor.process_message(
+                'Go job', 'Go job', link, None, 'jobs', require_complete=True
+            )
+        )
+        await asyncio.sleep(0.05)
+        await asyncio.to_thread(state.mark_exported, link, text_hash, vacancy_id)
+        await asyncio.sleep(0.15)
+        assert (
+            not task.done()
+        ), 'durable duplicate is not proof the claim owner finished'
+        await asyncio.to_thread(state.release, owner)
+        return await task
+
+    assert asyncio.run(run()) is False
+    processor.analyze_text.assert_not_awaited()
+
+
+def test_replay_wait_budget_covers_slow_competing_analysis(tmp_path, monkeypatch):
+    from tg_vacancy_bot.pipeline.processor import build_text_hash, build_vacancy_id
+
+    link = 'https://t.me/jobs/1'
+    text_hash = build_text_hash('Go job')
+    vacancy_id = build_vacancy_id(link)
+    state = JsonlDedupeState(tmp_path / 'state.jsonl', 30)
+    owner = state.claim(link, text_hash, vacancy_id)
+    assert owner is not None
+    processor = VacancyProcessor(
+        keyword_filter=lambda _: True,
+        analyze_text=AsyncMock(),
+        append_to_sheet=AsyncMock(),
+        dedupe_state=state,
+    )
+    fake_clock = iter((0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0))
+    monkeypatch.setattr(
+        'tg_vacancy_bot.pipeline.processor._claim_now', lambda: next(fake_clock)
+    )
+
+    async def run():
+        task = asyncio.create_task(
+            processor.process_message(
+                'Go job', 'Go job', link, None, 'jobs', require_complete=True
+            )
+        )
+        await asyncio.sleep(0.25)
+        await asyncio.to_thread(state.mark_exported, link, text_hash, vacancy_id)
+        await asyncio.to_thread(state.release, owner)
+        return await task
+
+    assert asyncio.run(run()) is False
+
+
+def test_replay_retries_processing_when_claim_owner_fails(tmp_path):
+    from tg_vacancy_bot.pipeline.processor import build_text_hash, build_vacancy_id
+
+    link = 'https://t.me/jobs/1'
+    state = JsonlDedupeState(tmp_path / 'state.jsonl', 30)
+    owner = state.claim(link, build_text_hash('Go job'), build_vacancy_id(link))
+    assert owner is not None
+    processor = VacancyProcessor(
+        keyword_filter=lambda _: True,
+        analyze_text=AsyncMock(),
+        append_to_sheet=AsyncMock(),
+        dedupe_state=state,
+    )
+    processor._process_claimed = AsyncMock(return_value=True)
+
+    async def run():
+        task = asyncio.create_task(
+            processor.process_message(
+                'Go job', 'Go job', link, None, 'jobs', require_complete=True
+            )
+        )
+        await asyncio.sleep(0.05)
+        await asyncio.to_thread(state.release, owner)
+        return await task
+
+    assert asyncio.run(run()) is True
+    processor._process_claimed.assert_awaited_once()
 
 
 def test_dedupe_io_does_not_block_event_loop():

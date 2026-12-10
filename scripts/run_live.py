@@ -56,7 +56,11 @@ from tg_vacancy_bot.telegram.links import (
 from tg_vacancy_bot.telegram.candidate_notifier import (
     build_candidate_notifier,
 )
-from tg_vacancy_bot.telegram.delivery_gate import recovery_session, set_delivery_hold
+from tg_vacancy_bot.telegram.delivery_gate import (
+    collector_lease,
+    recovery_session,
+    set_delivery_hold,
+)
 
 # Настройка логирования
 configure_logging(
@@ -831,6 +835,45 @@ async def main(
     max_replay_messages: int = 10000,
     replay_deadline_seconds: int = REPLAY_TOTAL_DEADLINE_SECONDS,
 ):
+    if not config.MONITORING_ENABLED:
+        return await _run_main(
+            recover_overflow=recover_overflow,
+            recovery_since=recovery_since,
+            max_replay_messages=max_replay_messages,
+            replay_deadline_seconds=replay_deadline_seconds,
+        )
+    stack = ExitStack()
+    task = asyncio.create_task(
+        asyncio.to_thread(stack.enter_context, collector_lease(_delivery_hold()))
+    )
+    try:
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+            task.result()
+            raise
+        return await _run_main(
+            recover_overflow=recover_overflow,
+            recovery_since=recovery_since,
+            max_replay_messages=max_replay_messages,
+            replay_deadline_seconds=replay_deadline_seconds,
+        )
+    finally:
+        stack.close()
+
+
+async def _run_main(
+    *,
+    recover_overflow: bool = False,
+    recovery_since: datetime | None = None,
+    max_replay_messages: int = 10000,
+    replay_deadline_seconds: int = REPLAY_TOTAL_DEADLINE_SECONDS,
+):
     """Основная функция запуска бота"""
     global accepting_messages, alert_dispatcher, queue_overflow_event
     global first_received_at, queue_dropped, recovery_mode, recovery_failure_event
@@ -991,7 +1034,9 @@ async def main(
             for worker_id in range(1, config.LIVE_WORKERS + 1)
         ]
         if recover_overflow:
-            await finish_overflow_recovery(message_queue)
+            await finish_overflow_recovery(
+                message_queue, timeout=replay_deadline_seconds
+            )
             recovery_locks.close()
             recovery_mode = False
             telemetry.record('live_backfill_complete', **report)

@@ -34,9 +34,12 @@ validated in this project; mocked responses alone cannot establish those
 Telegram service guarantees. No session files or live services were inspected.
 
 A second independent problem is the processing contract: when a competing
-`JsonlDedupeState.claim` is held, `process_message(require_complete=True)` returns
-`False` as a duplicate before the other owner finishes. That owner can fail or
-be cancelled. A cursor must never treat that result as durable completion.
+`JsonlDedupeState.claim` is held, `process_message(require_complete=True)` waits
+up to 30 minutes for the other owner and reacquires the claim before checking durable
+deduplication. It raises `ProcessingIncomplete` if the claim remains held,
+because that owner can fail or be cancelled. A cursor must never treat that
+result as durable completion. Expired claims use the existing two-hour TTL;
+without owner liveness proof they cannot safely be cleared sooner.
 Channel sends may already have happened when their response is lost: `sending`
 or other uncertain state must remain held for explicit reconciliation.
 

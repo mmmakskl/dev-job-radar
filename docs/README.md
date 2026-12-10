@@ -8,5 +8,6 @@ Start with the [project README](../README.md) for setup, configuration, and usag
 - [Admin UI architecture](admin-ui-architecture.md) — admin UI and integration context.
 - [Universal analysis evaluation](universal-analysis-eval.md) — evaluation notes.
 - [Project audit, 2026-12-06](AUDIT_2026-12-06.md) — security, performance, testing, and deployment findings.
+- [Feed performance plan](FEED_PERFORMANCE_PLAN.md) — investigation and tasks for faster and streamed vacancy loading.
 - [Current product state](current-product-state.md), [project context](PROJECT_CONTEXT.md), and [architecture plan](ARCHITECTURE_PLAN.md) — project context and plans; check dates and current code before relying on historical details.
 - [Archived README](archive/legacy-readme.md) — the previous, detailed Russian guide preserved for reference. It may be outdated and is not the source of truth.

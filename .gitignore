@@ -23,6 +23,7 @@ web/.next/
 web/out/
 web/test-results/
 web/playwright-report/
+web/.e2e-data/
 web/tsconfig.tsbuildinfo
 data/*.jsonl
 data/*.sqlite3

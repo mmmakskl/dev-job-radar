@@ -29,7 +29,7 @@ beforeEach(() => {
     value: { getItem: vi.fn(), setItem: vi.fn() },
   });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete (window as Window & { Telegram?: unknown }).Telegram; });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (window as Window & { Telegram?: unknown }).Telegram; });
 
 it('clears the old feed immediately on profile activation while saved vacancies remain', async () => {
   const other = { ...liveProfile, profile_id: 'p2', name: 'Other Profile', is_active: false };
@@ -130,11 +130,13 @@ it.each(['focus', 'visibilitychange'])('refreshes profile and clears old cards o
 it.each(['failure', 'timeout'])('allows safe retry after profile sync %s', async failure => {
   let state: 'initial' | 'failed' | 'recovered' = 'initial';
   let resolveLate!: (value: Response) => void;
-  const pending = new Promise<Response>(resolve => { resolveLate = resolve; });
+  let rejectIdentity!: (reason: Error) => void;
+  const pending = new Promise<Response>((resolve, reject) => { resolveLate = resolve; rejectIdentity = reject; });
   const next = { ...liveProfile, profile_id: 'p2', name: 'Other Profile' };
+  const addListener = vi.spyOn(window, 'addEventListener');
   vi.stubGlobal('fetch', vi.fn((input: string) => {
     if (input.endsWith('/me')) {
-      if (state === 'failed') return failure === 'timeout' ? pending : Promise.reject(new Error('offline'));
+      if (state === 'failed') return pending;
       const profile = state === 'initial' ? liveProfile : next;
       return response({ user: { id: 1, first_name: 'Tester' }, profiles: [profile], active_profile_id: profile.profile_id });
     }
@@ -147,11 +149,14 @@ it.each(['failure', 'timeout'])('allows safe retry after profile sync %s', async
   }));
   render(<MiniappPage/>);
   await screen.findByText('Live vacancy');
+  await waitFor(() => expect(addListener).toHaveBeenCalledWith('focus', expect.any(Function)));
   state = 'failed';
   if (failure === 'timeout') vi.useFakeTimers();
   fireEvent.focus(window);
+  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
   if (failure === 'timeout') await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-  else await act(async () => {});
+  else await act(async () => { rejectIdentity(new Error('offline')); });
   if (failure === 'timeout') vi.useRealTimers();
   expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent(/не удалось обновить профиль/i);

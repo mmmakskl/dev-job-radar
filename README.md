@@ -99,6 +99,8 @@ Compose exposes the admin service on `127.0.0.1:8080`; Caddy provides the HTTPS 
 
 After the collector has run once, every restart, including a clean restart, automatically replays the retained guard interval. Recovery holds candidate delivery; review reservations and uncertain sends before manually releasing the hold. The replay boundary currently does not advance after successful recovery, so the window grows and can eventually exceed the configured limits. Queue overflow also stops collection and requires recovery. Replay cannot guarantee recovery of posts that are no longer accessible in Telegram. Follow the [recovery procedure](docs/deployment.md#recover-live-collection-after-a-stop-or-overflow) when recovery needs intervention.
 
+While a live guard exists, automatic candidate delivery also requires the collector process to hold its lease. If the collector stops, delivery waits for recovery; a send that already started cannot be recalled. With monitoring paused, an existing guard keeps automatic delivery blocked until collection resumes and recovery is reviewed.
+
 ## Development and checks
 
 ```bash
