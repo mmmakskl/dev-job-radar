@@ -33,7 +33,7 @@ services:
       - ./secrets/google-credentials.json:/run/secrets/google-credentials.json:ro
     stop_grace_period: 45s
     healthcheck:
-      test: ["CMD-SHELL", "test -s /tmp/bot-started-at && python -m tg_vacancy_bot.deploy_health $$(cat /tmp/bot-started-at)"]
+      test: ["CMD-SHELL", "test -s /tmp/bot-started-at && python -m tg_vacancy_bot.deploy_health $$(cat /tmp/bot-started-at) --allow-guarded-recovery"]
       interval: 15s
       timeout: 5s
       retries: 5

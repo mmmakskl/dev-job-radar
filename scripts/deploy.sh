@@ -222,7 +222,7 @@ echo "Checking live bot readiness after Telegram and Google Sheets startup..."
 ready=0
 for _ in {1..90}; do
     started_at="$(docker inspect --format '{{.State.StartedAt}}' "${container_id}")"
-    if docker compose exec -T bot python -m tg_vacancy_bot.deploy_health "${started_at}"; then
+    if docker compose exec -T bot python -m tg_vacancy_bot.deploy_health "${started_at}" --allow-guarded-recovery; then
         ready=1
         break
     fi

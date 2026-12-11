@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -38,3 +38,36 @@ def test_readiness_handles_missing_or_invalid_state(tmp_path, contents):
     if contents is not None:
         path.write_text(contents)
     assert not bot_is_ready(path, '2026-09-10T12:00:00Z')
+
+
+def test_deploy_readiness_accepts_only_guarded_mistral_recovery(tmp_path):
+    admin_dir = tmp_path / 'admin'
+    admin_dir.mkdir()
+    path = admin_dir / 'heartbeat.json'
+    now = datetime.now(timezone.utc)
+    path.write_text(
+        json.dumps(
+            {
+                'status': 'degraded',
+                'degraded_reason': 'mistral_rate_limit_recovery',
+                'updated_at': now.isoformat(),
+            }
+        )
+    )
+    (admin_dir / 'live-active-guard').write_text('{}')
+    (tmp_path / 'candidate-delivery.hold').write_text('held')
+    started_at = (now - timedelta(seconds=1)).isoformat()
+
+    assert not bot_is_ready(path, started_at, now=now)
+    assert bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)
+
+    (tmp_path / 'candidate-delivery.hold').unlink()
+    assert not bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)
+    (tmp_path / 'candidate-delivery.hold').write_text('held')
+    (admin_dir / 'live-active-guard').unlink()
+    assert not bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)
+    (admin_dir / 'live-active-guard').write_text('{}')
+    payload = json.loads(path.read_text())
+    payload['degraded_reason'] = 'queue_overflow'
+    path.write_text(json.dumps(payload))
+    assert not bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)

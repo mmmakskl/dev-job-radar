@@ -5,13 +5,13 @@ import json
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tg_vacancy_bot.llm.universal import AnalysisUnavailable
 from tg_vacancy_bot.pipeline.dedupe_state import JsonlDedupeState
-from tg_vacancy_bot.pipeline.processor import VacancyProcessor
+from tg_vacancy_bot.pipeline.processor import ProcessingIncomplete, VacancyProcessor
 from tests.test_llm_schemas import valid_payload
 from tg_vacancy_bot.llm.schemas import validate_analysis_result
 from tests.test_runtime_stability import _live_module
@@ -85,6 +85,105 @@ def test_overflow_marker_records_bounded_replay_start_without_post_text(
     assert 'Go vacancy' not in str(marker)
     with pytest.raises(RuntimeError, match='backfill'):
         live.ensure_backfill_clear()
+
+
+def test_replay_waits_for_mistral_cooldown_and_rechecks_full_interval(
+    tmp_path, monkeypatch
+):
+    live = _live_module(tmp_path, monkeypatch)
+    replay_times = []
+
+    async def replay(*args, **kwargs):
+        replay_times.append(args[3])
+        if len(replay_times) == 1:
+            raise ProcessingIncomplete('api_RateLimitError', retry_after_seconds=60)
+        return {'scanned': 1, 'processed': 1, 'sources': 1}
+
+    telegram = SimpleNamespace(add_event_handler=Mock())
+    telemetry = SimpleNamespace(heartbeat=Mock())
+    monkeypatch.setattr(live, 'replay_overflow_history', replay)
+    wait = AsyncMock(return_value=False)
+    monkeypatch.setattr(live, '_wait_for_mistral_retry', wait)
+
+    report = asyncio.run(
+        live.attach_listener_and_replay(
+            telegram,
+            ['jobs'],
+            datetime(2026, 12, 10, 12, tzinfo=timezone.utc),
+            SimpleNamespace(),
+            max_messages=10,
+            deadline_seconds=10,
+            telemetry=telemetry,
+            shutdown_event=asyncio.Event(),
+        )
+    )
+
+    assert report == {'scanned': 1, 'processed': 1, 'sources': 1}
+    assert len(replay_times) == 2
+    assert replay_times[1] >= replay_times[0]
+    telegram.add_event_handler.assert_called_once()
+    wait.assert_awaited_once()
+
+
+def test_live_worker_retries_same_unconfirmed_message_after_rate_limit(
+    tmp_path, monkeypatch
+):
+    live = _live_module(tmp_path, monkeypatch)
+    at = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    job = live.LiveMessageJob(
+        'Go vacancy',
+        'Go vacancy',
+        'https://t.me/jobs/1',
+        at,
+        'jobs',
+        0.0,
+    )
+    queue = asyncio.Queue()
+    telemetry = SimpleNamespace(record=Mock(), heartbeat=Mock())
+    shutdown_event = asyncio.Event()
+    processor = SimpleNamespace(
+        process_message=AsyncMock(
+            side_effect=[
+                ProcessingIncomplete('api_RateLimitError', retry_after_seconds=60),
+                None,
+            ]
+        ),
+        _metric=Mock(),
+    )
+    monkeypatch.setattr(live, 'message_queue', queue)
+    monkeypatch.setattr(live, 'processor', processor)
+    monkeypatch.setattr(live, 'TelemetryStore', lambda _data_dir: telemetry)
+    monkeypatch.setattr(live, 'mistral_cooldown_remaining', lambda: 0)
+    monkeypatch.setattr(live, 'recovery_mode', False)
+    monkeypatch.setattr(live, 'inflight_links', set())
+    monkeypatch.setattr(live, 'recovery_failure_event', asyncio.Event())
+    retry_wait = AsyncMock(return_value=False)
+    monkeypatch.setattr(live, '_wait_for_mistral_retry', retry_wait)
+
+    async def run_worker():
+        await queue.put(job)
+        worker = asyncio.create_task(
+            live.live_worker(1, telemetry, shutdown_event, asyncio.Lock())
+        )
+        await asyncio.wait_for(queue.join(), timeout=1)
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    asyncio.run(run_worker())
+
+    assert processor.process_message.await_count == 2
+    assert processor.process_message.await_args_list[0] == (
+        processor.process_message.await_args_list[1]
+    )
+    retry_wait.assert_awaited_once_with(
+        telemetry,
+        shutdown_event,
+        60,
+        report_degraded=False,
+        recovery_heartbeat_active=None,
+    )
+    assert not live.recovery_failure_event.is_set()
 
 
 def test_replay_is_idempotent_and_never_sends_duplicate_card(
@@ -394,7 +493,9 @@ def _prepare_recovery_main(live, tmp_path, monkeypatch, *, fail=False):
     monkeypatch.setattr(live, 'dedupe_state', SimpleNamespace(exported_links=set()))
     monkeypatch.setattr(live, 'monitor_admin_control', wait_for_shutdown)
     monkeypatch.setattr(live, 'publish_heartbeat', wait_for_shutdown)
-    monkeypatch.setattr(live, 'live_worker', lambda worker_id: asyncio.Event().wait())
+    monkeypatch.setattr(
+        live, 'live_worker', lambda worker_id, *_args, **_kwargs: asyncio.Event().wait()
+    )
     monkeypatch.setattr(live, 'wait_live_runtime', AsyncMock(return_value=True))
     monkeypatch.setattr(live, 'message_queue', asyncio.Queue(maxsize=10))
     monkeypatch.setattr(live.config, 'MONITORING_ENABLED', True)

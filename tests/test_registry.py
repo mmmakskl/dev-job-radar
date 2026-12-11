@@ -17,7 +17,7 @@ from tg_vacancy_bot.llm.universal import (
     _validate,
     go_projection_accepted,
 )
-from tg_vacancy_bot.pipeline.processor import VacancyProcessor
+from tg_vacancy_bot.pipeline.processor import ProcessingIncomplete, VacancyProcessor
 from tg_vacancy_bot.registry import VacancyRegistry
 from tg_vacancy_bot.registry_migration import backup_database, import_legacy
 
@@ -355,6 +355,35 @@ def test_analysis_failure_is_durable_review(tmp_path, monkeypatch):
         )
         vacancy = registry.list_vacancies(eligible_only=False)[0]
         assert vacancy.unavailable_reason == 'daily_limit'
+        assert registry.list_personal_matches(1) == []
+
+    asyncio.run(run())
+
+
+def test_replay_preserves_retry_after_for_durable_rate_limited_source(tmp_path):
+    async def run():
+        registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
+        error = AnalysisUnavailable('api_RateLimitError', retry_after_seconds=60)
+        processor = VacancyProcessor(
+            lambda text: True,
+            AsyncMock(side_effect=error),
+            AsyncMock(),
+            registry=registry,
+        )
+        with pytest.raises(ProcessingIncomplete) as raised:
+            await processor.process_message(
+                'Hiring backend developer',
+                'Hiring backend developer',
+                'https://t.me/jobs/1',
+                None,
+                'jobs',
+                require_complete=True,
+                strict_delivery=True,
+            )
+        assert raised.value.retry_after_seconds == 60
+        vacancy = registry.list_vacancies(eligible_only=False)[0]
+        assert vacancy.unavailable_reason == 'api_RateLimitError'
+        assert vacancy.raw_text == 'Hiring backend developer'
         assert registry.list_personal_matches(1) == []
 
     asyncio.run(run())

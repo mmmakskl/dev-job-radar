@@ -83,6 +83,12 @@ class PersistenceOutcome:
 class ProcessingIncomplete(RuntimeError):
     """A replayed post could not be conclusively processed or delivered."""
 
+    def __init__(
+        self, reason: str, *, retry_after_seconds: float | None = None
+    ) -> None:
+        super().__init__(reason)
+        self.retry_after_seconds = retry_after_seconds
+
 
 class VacancyProcessor:
     """Фильтрует, анализирует и сохраняет подходящие вакансии."""
@@ -405,6 +411,7 @@ class VacancyProcessor:
             else None
         )
         unavailable_reason = None
+        retry_after_seconds = None
         try:
             if existing is None:
                 self.analysis_calls += 1
@@ -414,6 +421,7 @@ class VacancyProcessor:
         except AnalysisUnavailable as exc:
             analyzed = None
             unavailable_reason = str(exc)
+            retry_after_seconds = exc.retry_after_seconds
         decision = analyzed if isinstance(analyzed, UniversalDecision) else None
         analysis_result = decision.analysis if decision else analyzed
         if self.registry is not None and (
@@ -438,7 +446,10 @@ class VacancyProcessor:
             )
             self._metric('processing_error', 'llm', safe_reason)
             if require_complete:
-                raise ProcessingIncomplete(unavailable_reason or 'analysis_unavailable')
+                raise ProcessingIncomplete(
+                    unavailable_reason or 'analysis_unavailable',
+                    retry_after_seconds=retry_after_seconds,
+                )
             return False
 
         if analysis_result.is_match is not True:

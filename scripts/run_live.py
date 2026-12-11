@@ -414,6 +414,71 @@ async def _wait_for_mistral_cooldown(
     return True
 
 
+async def _wait_for_mistral_retry(
+    telemetry: TelemetryStore,
+    shutdown_event: asyncio.Event,
+    retry_after_seconds: float,
+    *,
+    report_degraded: bool = True,
+    recovery_heartbeat_active: asyncio.Event | None = None,
+) -> bool:
+    """Wait for a provider cooldown while keeping recovery health observable."""
+    cooldown = max(retry_after_seconds, mistral_cooldown_remaining())
+    deadline = asyncio.get_running_loop().time() + cooldown
+    while True:
+        if report_degraded:
+            if recovery_heartbeat_active is not None:
+                recovery_heartbeat_active.set()
+            await asyncio.to_thread(
+                telemetry.heartbeat,
+                status='degraded',
+                degraded_reason='mistral_rate_limit_recovery',
+                settings_revision=config.SETTINGS_REVISION,
+            )
+        remaining = max(
+            deadline - asyncio.get_running_loop().time(),
+            mistral_cooldown_remaining(),
+        )
+        if remaining <= 0:
+            return False
+        if await _wait_for_mistral_cooldown(shutdown_event, min(remaining, 60)):
+            return True
+
+
+async def _publish_recovery_heartbeat(
+    telemetry: TelemetryStore,
+    recovery_active: asyncio.Event,
+    recovery_complete: asyncio.Event,
+    shutdown_event: asyncio.Event,
+) -> None:
+    while not recovery_complete.is_set() and not shutdown_event.is_set():
+        if not recovery_active.is_set():
+            active_wait = asyncio.create_task(recovery_active.wait())
+            complete_wait = asyncio.create_task(recovery_complete.wait())
+            shutdown_wait = asyncio.create_task(shutdown_event.wait())
+            waiters = (active_wait, complete_wait, shutdown_wait)
+            done, pending = await asyncio.wait(
+                waiters, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            if active_wait not in done:
+                return
+        if recovery_complete.is_set() or shutdown_event.is_set():
+            return
+        await asyncio.to_thread(
+            telemetry.heartbeat,
+            status='degraded',
+            degraded_reason='mistral_rate_limit_recovery',
+            settings_revision=config.SETTINGS_REVISION,
+        )
+        try:
+            await asyncio.wait_for(recovery_complete.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            continue
+
+
 async def attach_listener_and_replay(
     telegram: TelegramClient,
     sources: list[str | int],
@@ -423,29 +488,50 @@ async def attach_listener_and_replay(
     max_messages: int,
     allow_legacy_marker: bool = False,
     deadline_seconds: float | None = None,
-) -> dict[str, int]:
+    telemetry: TelemetryStore | None = None,
+    shutdown_event: asyncio.Event | None = None,
+    recovery_heartbeat_active: asyncio.Event | None = None,
+) -> dict[str, int] | None:
     """Attach intake first so Telegram posts arriving during replay enter the queue."""
     telegram.add_event_handler(handle_new_message, events.NewMessage(chats=sources))
-    attached_at = datetime.now(timezone.utc)
-    try:
-        return await asyncio.wait_for(
-            replay_overflow_history(
-                telegram,
-                sources,
-                since,
-                attached_at,
-                replay_processor,
-                max_messages=max_messages,
-                allow_legacy_marker=allow_legacy_marker,
-            ),
-            timeout=(
-                deadline_seconds
-                if deadline_seconds is not None
-                else REPLAY_TOTAL_DEADLINE_SECONDS
-            ),
-        )
-    except asyncio.TimeoutError as error:
-        raise ProcessingIncomplete('replay_deadline') from error
+    while True:
+        attached_at = datetime.now(timezone.utc)
+        try:
+            return await asyncio.wait_for(
+                replay_overflow_history(
+                    telegram,
+                    sources,
+                    since,
+                    attached_at,
+                    replay_processor,
+                    max_messages=max_messages,
+                    allow_legacy_marker=allow_legacy_marker,
+                ),
+                timeout=(
+                    deadline_seconds
+                    if deadline_seconds is not None
+                    else REPLAY_TOTAL_DEADLINE_SECONDS
+                ),
+            )
+        except ProcessingIncomplete as error:
+            if (
+                error.retry_after_seconds is None
+                or telemetry is None
+                or shutdown_event is None
+            ):
+                raise
+            logging.warning(
+                'Mistral rate limit paused history replay; retrying the original interval.'
+            )
+            if await _wait_for_mistral_retry(
+                telemetry,
+                shutdown_event,
+                error.retry_after_seconds,
+                recovery_heartbeat_active=recovery_heartbeat_active,
+            ):
+                return None
+        except asyncio.TimeoutError as error:
+            raise ProcessingIncomplete('replay_deadline') from error
 
 
 async def finish_overflow_recovery(
@@ -562,8 +648,17 @@ async def handle_new_message(event):
         )
 
 
-async def live_worker(worker_id: int) -> None:
+async def live_worker(
+    worker_id: int,
+    telemetry: TelemetryStore | None = None,
+    shutdown_event: asyncio.Event | None = None,
+    mistral_retry_lock: asyncio.Lock | None = None,
+    recovery_heartbeat_active: asyncio.Event | None = None,
+) -> None:
     """Последовательно обрабатывает сообщения из live-очереди."""
+    telemetry = telemetry or TelemetryStore(config.DATA_DIR)
+    shutdown_event = shutdown_event or asyncio.Event()
+    mistral_retry_lock = mistral_retry_lock or asyncio.Lock()
     logging.info("Live worker %d запущен", worker_id)
     while True:
         job = await message_queue.get()
@@ -573,17 +668,47 @@ async def live_worker(worker_id: int) -> None:
                 "Live worker %d обрабатывает сообщение",
                 worker_id,
             )
-            await processor.process_message(
-                job.text,
-                job.raw_text,
-                job.post_link,
-                job.published_at,
-                job.channel_name,
-                require_complete=True,
-                strict_delivery=recovery_mode,
-            )
-            if recovery_mode:
-                await ensure_delivery_complete(processor, job.post_link)
+
+            async def process_job() -> None:
+                await processor.process_message(
+                    job.text,
+                    job.raw_text,
+                    job.post_link,
+                    job.published_at,
+                    job.channel_name,
+                    require_complete=True,
+                    strict_delivery=recovery_mode,
+                )
+                if recovery_mode:
+                    await ensure_delivery_complete(processor, job.post_link)
+
+            try:
+                await process_job()
+            except ProcessingIncomplete as error:
+                if error.retry_after_seconds is None:
+                    raise
+                async with mistral_retry_lock:
+                    retry_error = error
+                    while True:
+                        cooldown = max(
+                            retry_error.retry_after_seconds or 0,
+                            mistral_cooldown_remaining(),
+                        )
+                        if cooldown > 0 and await _wait_for_mistral_retry(
+                            telemetry,
+                            shutdown_event,
+                            cooldown,
+                            report_degraded=recovery_mode,
+                            recovery_heartbeat_active=recovery_heartbeat_active,
+                        ):
+                            raise ProcessingIncomplete('mistral_retry_interrupted')
+                        try:
+                            await process_job()
+                            break
+                        except ProcessingIncomplete as retry_failure:
+                            if retry_failure.retry_after_seconds is None:
+                                raise
+                            retry_error = retry_failure
         except Exception:
             persist_task = asyncio.create_task(
                 asyncio.to_thread(
@@ -991,6 +1116,9 @@ async def _run_main(
     requested_action: str | None = None
     premium_task: asyncio.Task | None = None
     search_task: asyncio.Task | None = None
+    recovery_heartbeat_task: asyncio.Task | None = None
+    recovery_complete = asyncio.Event()
+    recovery_heartbeat_active = asyncio.Event()
     shutdown_requested = False
     recovery_locks = ExitStack()
     asyncio.current_task().add_done_callback(lambda _: recovery_locks.close())
@@ -1000,12 +1128,25 @@ async def _run_main(
                 recovery_session(_delivery_hold(), exclusive=True)
             )
             await hold_delivery()
+        if recover_overflow:
+            recovery_heartbeat_task = asyncio.create_task(
+                _publish_recovery_heartbeat(
+                    telemetry,
+                    recovery_heartbeat_active,
+                    recovery_complete,
+                    shutdown_event,
+                ),
+                name='recovery-heartbeat',
+            )
         if config.MONITORING_ENABLED:
             cooldown = mistral_cooldown_remaining()
             if cooldown > 0:
+                if recover_overflow:
+                    recovery_heartbeat_active.set()
                 await asyncio.to_thread(
                     telemetry.heartbeat,
                     status='degraded',
+                    degraded_reason='mistral_rate_limit_recovery',
                     settings_revision=config.SETTINGS_REVISION,
                 )
                 logging.warning(
@@ -1025,6 +1166,7 @@ async def _run_main(
                         await asyncio.to_thread(
                             telemetry.heartbeat,
                             status='degraded',
+                            degraded_reason='mistral_rate_limit_recovery',
                             settings_revision=config.SETTINGS_REVISION,
                         )
         await client.start()
@@ -1072,11 +1214,23 @@ async def _run_main(
                 max_messages=max_replay_messages,
                 allow_legacy_marker=recovery_since is not None,
                 deadline_seconds=replay_deadline_seconds,
+                telemetry=telemetry,
+                shutdown_event=shutdown_event,
+                recovery_heartbeat_active=recovery_heartbeat_active,
             )
+            if report is None:
+                return
             telemetry.record('live_backfill_scanned', **report)
+        mistral_retry_lock = asyncio.Lock()
         worker_tasks = [
             asyncio.create_task(
-                live_worker(worker_id),
+                live_worker(
+                    worker_id,
+                    telemetry,
+                    shutdown_event,
+                    mistral_retry_lock,
+                    recovery_heartbeat_active,
+                ),
                 name=f"live-worker-{worker_id}",
             )
             for worker_id in range(1, config.LIVE_WORKERS + 1)
@@ -1088,6 +1242,10 @@ async def _run_main(
             recovery_locks.close()
             recovery_mode = False
             telemetry.record('live_backfill_complete', **report)
+            recovery_complete.set()
+            if recovery_heartbeat_task:
+                await recovery_heartbeat_task
+                recovery_heartbeat_task = None
 
         from tg_vacancy_bot.premium_search.settings import database_path, enabled
 
@@ -1185,6 +1343,9 @@ async def _run_main(
         if heartbeat_task:
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
+        if recovery_heartbeat_task:
+            recovery_heartbeat_task.cancel()
+            await asyncio.gather(recovery_heartbeat_task, return_exceptions=True)
         telemetry.heartbeat(
             status='stopped', settings_revision=config.SETTINGS_REVISION
         )
