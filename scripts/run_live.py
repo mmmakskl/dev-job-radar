@@ -369,7 +369,9 @@ async def replay_overflow_history(
                     strict_delivery=True,
                 )
                 counts['processed'] += int(saved)
-                await ensure_delivery_complete(replay_processor, link)
+                await ensure_delivery_complete(
+                    replay_processor, link, publication_expected=saved
+                )
             except ProcessingIncomplete:
                 raise
             except Exception as error:
@@ -382,7 +384,10 @@ async def replay_overflow_history(
 
 
 async def ensure_delivery_complete(
-    replay_processor: VacancyProcessor, post_link: str
+    replay_processor: VacancyProcessor,
+    post_link: str,
+    *,
+    publication_expected: bool = True,
 ) -> None:
     """Do not treat an uncertain channel send as a completed replay."""
     registry = getattr(replay_processor, 'registry', None)
@@ -392,7 +397,7 @@ async def ensure_delivery_complete(
         registry.candidates.channel_delivery_state,
         build_vacancy_id(post_link),
     )
-    if state in {'sending', 'pending'}:
+    if state == 'sending' or (publication_expected and state == 'pending'):
         raise ProcessingIncomplete('delivery_incomplete')
 
 

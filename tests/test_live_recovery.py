@@ -446,6 +446,29 @@ def test_replayed_duplicate_with_uncertain_channel_delivery_keeps_hold(
         )
 
 
+def test_skipped_post_pending_delivery_does_not_block_recovery(tmp_path, monkeypatch):
+    live = _live_module(tmp_path, monkeypatch)
+    candidates = SimpleNamespace(channel_delivery_state=lambda vacancy_id: 'pending')
+    replay_processor = SimpleNamespace(registry=SimpleNamespace(candidates=candidates))
+    asyncio.run(
+        live.ensure_delivery_complete(
+            replay_processor,
+            'https://t.me/jobs/1',
+            publication_expected=False,
+        )
+    )
+
+
+def test_confirmed_pending_delivery_keeps_hold(tmp_path, monkeypatch):
+    live = _live_module(tmp_path, monkeypatch)
+    candidates = SimpleNamespace(channel_delivery_state=lambda vacancy_id: 'pending')
+    replay_processor = SimpleNamespace(registry=SimpleNamespace(candidates=candidates))
+    with pytest.raises(Exception, match='delivery_incomplete'):
+        asyncio.run(
+            live.ensure_delivery_complete(replay_processor, 'https://t.me/jobs/1')
+        )
+
+
 def test_recovery_keeps_hold_if_known_dropped_post_is_missing(tmp_path, monkeypatch):
     live = _live_module(tmp_path, monkeypatch)
     at = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
