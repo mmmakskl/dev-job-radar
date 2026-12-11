@@ -45,7 +45,7 @@ test('profile switch clears old cards, keeps saved items, and ignores a late ref
       return json({
         profile_id: activeId, profile_version: 1, state: 'ready',
         items: [activeId === 'p1' ? vacancy('old', 'Go vacancy') : vacancy('new', 'Frontend vacancy')],
-        total: 1, offset: 0, limit: 20,
+        total: 1, offset: 0, limit: 5,
       });
     }
     if (path.endsWith('/saved')) return json({ items: [{ ...vacancy('old', 'Saved Go vacancy'), saved: true }] });
