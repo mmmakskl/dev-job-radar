@@ -231,16 +231,16 @@ class VacancyProcessor:
         text_hash = build_text_hash(raw_text)
         vacancy_id = build_vacancy_id(post_link)
         claim = getattr(self.dedupe_state, 'claim', None)
-        if (
-            self.dedupe_state is not None
-            and not (require_complete and callable(claim))
-            and await asyncio.to_thread(
+        if self.dedupe_state is not None and not (require_complete and callable(claim)):
+            duplicate = await asyncio.to_thread(
                 self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
             )
-        ):
-            return self._skip_duplicate(
-                post_link, text_hash, vacancy_id, channel_name, published_at
-            )
+            if duplicate and not await self._can_retry_pending_delivery(
+                vacancy_id, require_complete, strict_delivery
+            ):
+                return self._skip_duplicate(
+                    post_link, text_hash, vacancy_id, channel_name, published_at
+                )
 
         claim_owner: str | None = None
         if callable(claim):
@@ -278,9 +278,12 @@ class VacancyProcessor:
             if claim_owner is not None and await asyncio.to_thread(
                 self.dedupe_state.is_duplicate, post_link, text_hash, vacancy_id
             ):
-                return self._skip_duplicate(
-                    post_link, text_hash, vacancy_id, channel_name, published_at
-                )
+                if not await self._can_retry_pending_delivery(
+                    vacancy_id, require_complete, strict_delivery
+                ):
+                    return self._skip_duplicate(
+                        post_link, text_hash, vacancy_id, channel_name, published_at
+                    )
             return await self._process_claimed(
                 text,
                 raw_text,
@@ -296,6 +299,23 @@ class VacancyProcessor:
             release = getattr(self.dedupe_state, 'release', None)
             if claim_owner is not None and callable(release):
                 await asyncio.to_thread(release, claim_owner)
+
+    async def _can_retry_pending_delivery(
+        self, vacancy_id: str, require_complete: bool, strict_delivery: bool
+    ) -> bool:
+        if (
+            not require_complete
+            or not strict_delivery
+            or self.notify_vacancy is None
+            or self.registry is None
+        ):
+            return False
+        candidates = getattr(self.registry, 'candidates', None)
+        state_getter = getattr(candidates, 'channel_delivery_state', None)
+        if not callable(state_getter):
+            return False
+        state = await asyncio.to_thread(state_getter, vacancy_id)
+        return state == 'pending'
 
     def _skip_duplicate(
         self,

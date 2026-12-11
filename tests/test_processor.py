@@ -60,6 +60,17 @@ class LateDuplicateState(DedupeStateSpy):
         self.released.append(owner)
 
 
+class DurableDuplicateState(LateDuplicateState):
+    def is_duplicate(
+        self,
+        post_link: str,
+        text_hash: str,
+        vacancy_id: str | None = None,
+    ) -> bool:
+        self.checks += 1
+        return True
+
+
 def test_replay_rejects_unfinished_competing_claim(tmp_path, monkeypatch):
     from tg_vacancy_bot.pipeline.processor import build_text_hash, build_vacancy_id
 
@@ -323,6 +334,38 @@ def test_processor_rechecks_durable_duplicate_after_claim() -> None:
 
     assert not saved
     assert state.checks == 2
+    assert state.released == ['worker-claim']
+
+
+def test_replay_retries_pending_delivery_for_durable_duplicate() -> None:
+    state = DurableDuplicateState()
+    registry = SimpleNamespace(
+        candidates=SimpleNamespace(channel_delivery_state=lambda _vacancy_id: 'pending')
+    )
+    processor = VacancyProcessor(
+        keyword_filter=lambda _text: True,
+        analyze_text=AsyncMock(),
+        append_to_sheet=AsyncMock(),
+        dedupe_state=state,
+        registry=registry,
+        notify_vacancy=AsyncMock(),
+    )
+    processor._process_claimed = AsyncMock(return_value=True)
+
+    saved = asyncio.run(
+        processor.process_message(
+            'Go vacancy',
+            'Go vacancy',
+            'https://t.me/jobs/42',
+            datetime(2026, 7, 22, tzinfo=timezone.utc),
+            'jobs',
+            require_complete=True,
+            strict_delivery=True,
+        )
+    )
+
+    assert saved
+    processor._process_claimed.assert_awaited_once()
     assert state.released == ['worker-claim']
 
 
