@@ -58,6 +58,11 @@ SESSION_NAME = resolve_session_path(
     session_path=os.getenv('SESSION_PATH') or None,
 )
 MISTRAL_API_KEY = os.getenv('MISTRAL_API_KEY', '')
+LANGFUSE_PUBLIC_KEY = os.getenv('LANGFUSE_PUBLIC_KEY', '')
+LANGFUSE_SECRET_KEY = os.getenv('LANGFUSE_SECRET_KEY', '')
+LANGFUSE_BASE_URL = os.getenv('LANGFUSE_BASE_URL', 'http://localhost:3000')
+LANGFUSE_CAPTURE_CONTENT = parse_bool_env(os.getenv('LANGFUSE_CAPTURE_CONTENT'))
+LANGFUSE_ENABLED = parse_bool_env(os.getenv('LANGFUSE_ENABLED'))
 GOOGLE_SHEET_URL = os.getenv('GOOGLE_SHEET_URL', '')
 GOOGLE_CREDENTIALS_PATH = os.getenv(
     'GOOGLE_CREDENTIALS_PATH',

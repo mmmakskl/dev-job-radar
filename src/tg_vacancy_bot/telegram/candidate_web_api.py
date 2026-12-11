@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -37,6 +41,29 @@ INIT_DATA_MAX_AGE = 24 * 60 * 60
 WEB_SESSION_COOKIE = 'candidate_session'
 WEB_SESSION_AGE = 7 * 24 * 60 * 60
 FEED_MATCH_BATCH = 64
+logger = logging.getLogger(__name__)
+
+
+def _encode_feed_cursor(sort_at: str, vacancy_id: str) -> str:
+    payload = json.dumps([sort_at, vacancy_id], separators=(',', ':')).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip('=')
+
+
+def _decode_feed_cursor(value: str) -> tuple[str, str]:
+    try:
+        padded = value + '=' * (-len(value) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded))
+    except (binascii.Error, ValueError, UnicodeDecodeError, TypeError) as exc:
+        raise HTTPException(422, 'Некорректный курсор ленты') from exc
+    if (
+        not isinstance(payload, list)
+        or len(payload) != 2
+        or not all(isinstance(item, str) and item for item in payload)
+        or len(payload[0]) > 64
+        or len(payload[1]) > 160
+    ):
+        raise HTTPException(422, 'Некорректный курсор ленты')
+    return payload[0], payload[1]
 
 
 class BrowserCodeInput(BaseModel):
@@ -316,6 +343,50 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
     def registry() -> VacancyRegistry:
         return VacancyRegistry(candidate_path)
 
+    feed_matching_tasks: dict[tuple[int, str, int], asyncio.Task[None]] = {}
+    feed_matching_errors: dict[tuple[int, str, int], str] = {}
+    feed_matching_semaphore = asyncio.Semaphore(1)
+
+    async def prepare_feed_batch(
+        owner: int, profile: CandidateProfile, reg: VacancyRegistry
+    ) -> None:
+        async with feed_matching_semaphore:
+            active = await asyncio.to_thread(candidates().get_active_profile, owner)
+            if active is None or (active.profile_id, active.version) != (
+                profile.profile_id,
+                profile.version,
+            ):
+                return
+            await asyncio.to_thread(
+                reg.list_personal_matches,
+                owner,
+                limit=0,
+                match_batch_limit=FEED_MATCH_BATCH,
+            )
+
+    def finish_feed_batch(key: tuple[int, str, int], task: asyncio.Task[None]) -> None:
+        if feed_matching_tasks.get(key) is task:
+            feed_matching_tasks.pop(key, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            feed_matching_errors[key] = 'matching_failed'
+            logger.error(
+                'Background candidate feed matching failed',
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    def schedule_feed_batch(
+        owner: int, profile: CandidateProfile, reg: VacancyRegistry
+    ) -> None:
+        key = (owner, profile.profile_id, profile.version)
+        task = feed_matching_tasks.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(prepare_feed_batch(owner, profile, reg))
+            feed_matching_tasks[key] = task
+            task.add_done_callback(lambda completed: finish_feed_batch(key, completed))
+
     @lru_cache(maxsize=1)
     def searches() -> SearchStore:
         return SearchStore(search_path)
@@ -468,10 +539,11 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
         return Response(status_code=204)
 
     @app.get(PREFIX + '/feed')
-    def feed(
+    async def feed(
         bucket: Literal['all', 'new', 'older', 'undated'] = 'all',
         offset: int = Query(default=0, ge=0),
-        limit: int = Query(default=20, ge=1, le=50),
+        limit: int = Query(default=5, ge=1, le=5),
+        cursor: str | None = Query(default=None, max_length=512),
         formats: list[Literal['remote', 'hybrid', 'office']] = Query(default=[]),
         geography: list[Literal['russia', 'europe', 'usa', 'cis', 'asia']] = Query(
             default=[]
@@ -479,7 +551,8 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
         vacancy_languages: list[Literal['ru', 'en', 'other']] = Query(default=[]),
         owner: int = Depends(user_id),
     ):
-        profile = candidates().get_active_profile(owner)
+        candidate_store = await asyncio.to_thread(candidates)
+        profile = await asyncio.to_thread(candidate_store.get_active_profile, owner)
         base = {
             'profile_id': profile.profile_id if profile else None,
             'profile_version': profile.version if profile else None,
@@ -488,25 +561,36 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
             'total': 0,
             'offset': offset,
             'limit': limit,
+            'cursor': cursor,
+            'next_cursor': None,
+            'total_is_final': True,
+            'progress': {'processed': 0, 'total': 0},
         }
+        if cursor and offset:
+            raise HTTPException(422, 'Используйте либо курсор, либо смещение страницы')
         if profile is None:
-            if candidates().get_active_profile_state(owner) == 'ambiguous':
+            profile_state = await asyncio.to_thread(
+                candidate_store.get_active_profile_state, owner
+            )
+            if profile_state == 'ambiguous':
                 base['state'] = 'updating'
             return base
-        reg = registry()
-        # Fill a bounded number of immutable-version cache rows per request.
-        # A partial cache must never be presented as the selected profile's feed.
+        reg = await asyncio.to_thread(registry)
+        task_key = (owner, profile.profile_id, profile.version)
+        task_error = feed_matching_errors.pop(task_key, None)
+        if task_error:
+            return {**base, 'state': 'error', 'error_reason': task_error}
+        schedule_feed_batch(owner, profile, reg)
         try:
-            reg.list_personal_matches(
-                owner, limit=0, match_batch_limit=FEED_MATCH_BATCH
-            )
-            complete = reg.personal_matching_complete(
-                owner, profile.profile_id, profile.version
+            processed, matching_total = await asyncio.to_thread(
+                reg.personal_matching_progress, profile
             )
         except sqlite3.OperationalError:
-            return {**base, 'state': 'updating'}
-        if not complete:
-            return {**base, 'state': 'updating'}
+            return {
+                **base,
+                'state': 'error',
+                'error_reason': 'database_unavailable',
+            }
         filters = {
             'candidate_filter_version': 1,
             'formats': formats,
@@ -514,27 +598,38 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
             'vacancy_languages': vacancy_languages,
         }
         try:
-            matches, total = reg.personal_feed_page(
+            matches, total, has_more = await asyncio.to_thread(
+                reg.personal_feed_page,
                 profile,
                 bucket=bucket,
                 filters=filters,
                 now=datetime.now(timezone.utc),
                 older_days=(
-                    candidates().get_older_days(owner) if bucket == 'older' else 7
+                    await asyncio.to_thread(candidate_store.get_older_days, owner)
+                    if bucket == 'older'
+                    else 7
                 ),
                 limit=limit,
                 offset=offset,
+                cursor=_decode_feed_cursor(cursor) if cursor else None,
             )
         except sqlite3.OperationalError:
-            return {**base, 'state': 'updating'}
-        current = candidates().get_active_profile(owner)
+            return {
+                **base,
+                'state': 'error',
+                'error_reason': 'database_unavailable',
+            }
+        current = await asyncio.to_thread(candidate_store.get_active_profile, owner)
         if current is None or (current.profile_id, current.version) != (
             profile.profile_id,
             profile.version,
         ):
             return {**base, 'state': 'updating'}
-        saved = {item.vacancy_id for item in candidates().list_for_user(owner, 'saved')}
-        latest = candidates().get_active_profile(owner)
+        saved_items = await asyncio.to_thread(
+            candidate_store.list_for_user, owner, 'saved'
+        )
+        saved = {item.vacancy_id for item in saved_items}
+        latest = await asyncio.to_thread(candidate_store.get_active_profile, owner)
         if latest is None or (latest.profile_id, latest.version) != (
             profile.profile_id,
             profile.version,
@@ -544,6 +639,14 @@ def install_routes(app, *, candidate_path: str, search_path: str) -> None:
             **base,
             'items': [_match_view(match, saved) for match in matches],
             'total': total,
+            'state': 'ready' if processed >= matching_total else 'updating',
+            'total_is_final': processed >= matching_total,
+            'progress': {'processed': processed, 'total': matching_total},
+            'next_cursor': (
+                _encode_feed_cursor(matches[-1].sort_at, matches[-1].vacancy_id)
+                if has_more and matches and matches[-1].sort_at
+                else None
+            ),
         }
 
     @app.get(PREFIX + '/feed/settings')

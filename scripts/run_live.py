@@ -30,7 +30,10 @@ from tg_vacancy_bot.admin.control import (
 from tg_vacancy_bot.admin.settings import SettingsStore
 from tg_vacancy_bot.channel_sync import fetch_folder_channels
 from tg_vacancy_bot.admin.telemetry import TelemetryStore
-from tg_vacancy_bot.llm.universal import analyze_ingestion_text
+from tg_vacancy_bot.llm.universal import (
+    analyze_ingestion_text,
+    mistral_cooldown_remaining,
+)
 from tg_vacancy_bot.logging_config import configure_logging
 from tg_vacancy_bot.pipeline.dedupe_state import JsonlDedupeState
 from tg_vacancy_bot.pipeline.prefilter import contains_keywords, universal_prefilter
@@ -391,6 +394,19 @@ async def ensure_delivery_complete(
     )
     if state in {'sending', 'pending'}:
         raise ProcessingIncomplete('delivery_incomplete')
+
+
+async def _wait_for_mistral_cooldown(
+    shutdown_event: asyncio.Event, cooldown_seconds: float
+) -> bool:
+    """Wait for cooldown expiry or return early when shutdown is requested."""
+    try:
+        await asyncio.wait_for(
+            shutdown_event.wait(), timeout=max(0.0, cooldown_seconds)
+        )
+    except asyncio.TimeoutError:
+        return False
+    return True
 
 
 async def attach_listener_and_replay(
@@ -979,6 +995,33 @@ async def _run_main(
                 recovery_session(_delivery_hold(), exclusive=True)
             )
             await hold_delivery()
+        if config.MONITORING_ENABLED:
+            cooldown = mistral_cooldown_remaining()
+            if cooldown > 0:
+                await asyncio.to_thread(
+                    telemetry.heartbeat,
+                    status='degraded',
+                    settings_revision=config.SETTINGS_REVISION,
+                )
+                logging.warning(
+                    'Mistral cooldown active; recovery will resume in %.0f seconds.',
+                    cooldown,
+                )
+                cooldown_deadline = asyncio.get_running_loop().time() + cooldown
+                while True:
+                    remaining = cooldown_deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        break
+                    if await _wait_for_mistral_cooldown(
+                        shutdown_event, min(remaining, 60)
+                    ):
+                        return
+                    if cooldown_deadline > asyncio.get_running_loop().time():
+                        await asyncio.to_thread(
+                            telemetry.heartbeat,
+                            status='degraded',
+                            settings_revision=config.SETTINGS_REVISION,
+                        )
         await client.start()
         await client.get_dialogs()
         try:

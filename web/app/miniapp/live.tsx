@@ -159,6 +159,9 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const [me, setMe] = useState<CandidateMe | null>(null);
   const [feed, setFeed] = useState<CandidateVacancy[]>([]);
   const [feedTotal, setFeedTotal] = useState(0);
+  const [feedProgress, setFeedProgress] = useState({ processed: 0, total: 0 });
+  const [feedTotalIsFinal, setFeedTotalIsFinal] = useState(true);
+  const [feedNextCursor, setFeedNextCursor] = useState<string | null>(null);
   const [feedState, setFeedState] = useState<'ready' | 'updating' | 'error'>('updating');
   const feedContext = useRef<{ id: string; version: number; generation: number } | null>(null);
   const feedRequest = useRef(0);
@@ -234,27 +237,31 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     feedContext.current = profile ? { id: profile.profile_id, version: profile.version, generation: (feedContext.current?.generation ?? 0) + 1 } : null;
     setFeed([]);
     setFeedTotal(0);
+    setFeedProgress({ processed: 0, total: 0 });
+    setFeedTotalIsFinal(true);
+    setFeedNextCursor(null);
     setFeedState(profile ? 'updating' : 'ready');
     setSelected(null);
   }, []);
-  const refreshFeed = useCallback(async (nextBucket: Bucket = bucket, filters: FeedFilters = feedFilters, offset = 0) => {
+  const refreshFeed = useCallback(async (nextBucket: Bucket = bucket, filters: FeedFilters = feedFilters, offset = 0, cursor: string | null = null) => {
     if (feedRetry.current) { clearTimeout(feedRetry.current); feedRetry.current = null; }
     if (feedBlocked.current || feedNeedsSync.current) return;
     const context = feedContext.current;
-    if (!context) { setFeed([]); setFeedTotal(0); setFeedState('ready'); return; }
+    if (!context) { setFeed([]); setFeedTotal(0); setFeedNextCursor(null); setFeedState('ready'); return; }
     const request = ++feedRequest.current;
     const fail = (message: string) => {
       if (feedContext.current !== context || request !== feedRequest.current || feedBlocked.current) return;
       feedNeedsSync.current = true;
       setFeed([]);
       setFeedTotal(0);
+      setFeedNextCursor(null);
       setSelected(null);
       setFeedState('error');
       setError(`${message} Нажмите «Обновить вакансии», чтобы повторить.`);
     };
     let data;
     try {
-      data = await withTimeout(api.feed(nextBucket, offset, 20, filters));
+      data = await withTimeout(api.feed(nextBucket, offset, 5, filters, cursor));
     } catch {
       fail('Не удалось обновить вакансии.');
       return;
@@ -262,13 +269,15 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     if (feedContext.current !== context || request !== feedRequest.current) return;
     const valid = (data.profile_id === undefined || data.profile_id === context.id)
       && (data.profile_version === undefined || data.profile_version === context.version)
-      && (data.state === undefined || data.state === 'ready')
+      && (data.state === undefined || ['ready', 'updating', 'error'].includes(data.state))
       && (data.offset === undefined || data.offset === offset)
-      && (data.limit === undefined || data.limit === 20)
+      && (data.limit === undefined || data.limit === 5)
+      && (data.cursor === undefined || data.cursor === cursor)
       && Array.isArray(data.items) && typeof data.total === 'number';
     if (!valid) {
       setFeed([]);
       setFeedTotal(0);
+      setFeedNextCursor(null);
       setFeedState('updating');
       const profileMismatch = (data.profile_id !== undefined && data.profile_id !== context.id)
         || (data.profile_version !== undefined && data.profile_version !== context.version);
@@ -289,12 +298,24 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
         }
       }
       if (feedRetry.current) clearTimeout(feedRetry.current);
-      feedRetry.current = setTimeout(() => { void refreshFeed(nextBucket, filters).catch(report); }, 1000);
+      feedRetry.current = setTimeout(() => { void refreshFeed(nextBucket, filters).catch(report); }, 1200);
       return;
     }
-    setFeed(current => offset ? [...current, ...data.items] : data.items);
+    if (data.state === 'error') {
+      fail(data.error_reason === 'database_unavailable'
+        ? 'Не удалось прочитать реестр вакансий.'
+        : 'Не удалось подготовить совпадения профиля.');
+      return;
+    }
+    setFeed(current => offset || cursor ? [...current, ...data.items] : data.items);
     setFeedTotal(data.total);
-    setFeedState('ready');
+    setFeedProgress(data.progress ?? { processed: 0, total: 0 });
+    setFeedTotalIsFinal(data.total_is_final ?? data.state !== 'updating');
+    setFeedNextCursor(data.next_cursor ?? null);
+    setFeedState(data.state ?? 'ready');
+    if (data.state === 'updating') {
+      feedRetry.current = setTimeout(() => { void refreshFeed(nextBucket, filters).catch(report); }, 1200);
+    }
   }, [api, bucket, feedFilters, clearFeed]);
   const refreshSaved = useCallback(async () => setSaved((await api.saved()).items), [api]);
   const refreshTemplates = useCallback(async () => {
@@ -518,7 +539,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   };
   const loadMore = async () => {
     try {
-      await refreshFeed(bucket, feedFilters, feed.length);
+      if (feedNextCursor) await refreshFeed(bucket, feedFilters, 0, feedNextCursor);
     } catch (reason) { report(reason); }
   };
   const filteredFeed = feed.filter(item => `${item.title} ${item.company} ${item.tags.join(' ')}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')));
@@ -554,13 +575,14 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     <main className="ma-main"><header className="ma-topbar"><button className="ma-mobile-menu ma-icon-button" type="button" aria-label="Открыть меню" onClick={() => setMobileMenu(value => !value)}><Glyph>☰</Glyph></button><div className="ma-breadcrumb"><span>Рабочее пространство</span><Glyph size={13}>›</Glyph><strong>{navigation.find(item => item.id === screen)?.label}</strong></div><div className="ma-topbar-actions"><span className="ma-demo-label"><span/> СВЯЗАНО С БОТОМ</span><button className="ma-theme-button" type="button" aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'} onClick={() => setTheme(value => value === 'light' ? 'dark' : 'light')}><Glyph>{theme === 'light' ? '☾' : '☀'}</Glyph></button>{onLogout && <button className="ma-logout-button" type="button" onClick={onLogout}>Выйти</button>}<span className="ma-top-avatar">{(me.user.first_name || 'U')[0].toUpperCase()}</span></div></header>
       <div className="ma-content" key={screen}>{error && <div className="ma-live-error" role="alert"><span>{error}</span><button type="button" aria-label="Закрыть ошибку" onClick={() => setError('')}>×</button></div>}
         {screen === 'feed' && <>
-          <div className="ma-section-heading ma-feed-heading"><div><span className="ma-overline">ВАКАНСИИ</span><h2>Подходящие вакансии <span className="ma-heading-count">{feedTotal}</span></h2><p>Профиль <button type="button" onClick={() => openScreen('profiles')}><span>{active?.name ?? 'не выбран'}</span> ›</button></p></div><button className="ma-text-action" type="button" aria-label="Обновить вакансии" onClick={() => void (feedContext.current && !feedNeedsSync.current ? refreshFeed() : syncFeedProfile()).catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
+          <div className="ma-section-heading ma-feed-heading"><div><span className="ma-overline">ВАКАНСИИ</span><h2>Подходящие вакансии <span className="ma-heading-count" aria-label={feedTotalIsFinal ? `${feedTotal} вакансий` : `Предварительно найдено ${feedTotal}`}>{feedTotalIsFinal ? feedTotal : `${feedTotal}…`}</span></h2><p>Профиль <button type="button" onClick={() => openScreen('profiles')}><span>{active?.name ?? 'не выбран'}</span> ›</button></p></div><button className="ma-text-action" type="button" aria-label="Обновить вакансии" onClick={() => void (feedContext.current && !feedNeedsSync.current ? refreshFeed() : syncFeedProfile()).catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
           {tip('feed', tips.feed)}<div className="ma-feed-toolbar"><div className="ma-filters" role="tablist" aria-label="Период вакансий">{([['all', 'Для меня'], ['new', 'Новые · 24 ч'], ['older', 'Ранее'], ['undated', 'Без даты']] as const).map(([id, label]) => <button key={id} role="tab" aria-selected={bucket === id} type="button" className={bucket === id ? 'selected' : ''} onClick={() => chooseBucket(id)}>{label}</button>)}</div><label className="ma-search-box"><Glyph size={16}>⌕</Glyph><input aria-label="Поиск по текущей выдаче" placeholder="Поиск в выдаче" value={query} onChange={event => setQuery(event.target.value)}/></label><button type="button" className="ma-feed-filter-button" aria-expanded={filtersOpen} onClick={() => { setDraftFilters(feedFilters); setFiltersOpen(value => !value); }}>Фильтры {Object.values(feedFilters).flat().length > 0 && `· ${Object.values(feedFilters).flat().length}`}</button></div>
           {filtersOpen && <section className="ma-feed-filter-panel" aria-label="Фильтры выдачи"><div className="ma-feed-filter-fields">{([['formats', 'Формат работы'], ['geography', 'Регион'], ['vacancyLanguages', 'Язык вакансии']] as const).map(([key, label]) => <MultiSelect key={key} label={label} options={filterOptions[key]} selected={draftFilters[key]} onChange={values => setDraftFilters(current => ({ ...current, [key]: values }))} open={openFeedMulti === key} onToggle={() => setOpenFeedMulti(current => current === key ? null : key)}/>)}</div><div className="ma-feed-filter-actions"><button type="button" onClick={() => setDraftFilters({ formats: [], geography: [], vacancyLanguages: [] })}>Сбросить</button><button type="button" className="ma-primary-button" onClick={() => { selectedFeedOptions.current.filters = draftFilters; setFeedFilters(draftFilters); if (feedNeedsSync.current) { setFiltersOpen(false); setOpenFeedMulti(null); return; } setFeed([]); setFeedTotal(0); setFeedState('updating'); setFiltersOpen(false); setOpenFeedMulti(null); void refreshFeed(bucket, draftFilters).catch(report); }}>Показать вакансии</button></div><p>Фильтры действуют только в этой выдаче и не меняют профиль.</p></section>}
           {bucket === 'older' && <div className="ma-live-period"><label htmlFor="ma-older-days">Показать за последние</label><select id="ma-older-days" value={olderDays} onChange={event => void updateOlderDays(Number(event.target.value))}>{[3, 7, 14, 30, olderDays].filter((days, index, all) => days <= maxOlderDays && all.indexOf(days) === index).sort((a, b) => a - b).map(days => <option key={days} value={days}>{days} дней</option>)}</select></div>}
-          {feedState === 'updating' && active ? <div className="ma-feed-updating" role="status" aria-live="polite"><span className="ma-pulse-dot"/> Обновляем вакансии для активного профиля…</div> : null}
-          {feedState === 'ready' && filteredFeed.length ? <div className="ma-vacancy-grid">{filteredFeed.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div> : feedState === 'ready' ? <div className="ma-empty"><span><Glyph size={26}>⌕</Glyph></span><h3>Пока нет вакансий по этим условиям</h3><p>{active ? 'Попробуй другой период или дождись новых совпадений.' : me.profiles.length ? 'Выбери активный профиль.' : 'Сначала создай активный профиль.'}</p><button type="button" onClick={() => openScreen('profiles')}>Мои профили →</button></div> : null}
-          {feedState === 'ready' && feed.length < feedTotal && <button className="ma-live-more" type="button" onClick={() => void loadMore()}>Показать ещё</button>}
+          {feedState === 'updating' && active ? <div className="ma-feed-updating" role="status" aria-live="polite"><span className="ma-pulse-dot"/> Обновляем вакансии для активного профиля…{feedProgress.total > 0 && ` Обработано ${feedProgress.processed} из ${feedProgress.total}.`}</div> : null}
+          {filteredFeed.length > 0 && <div className="ma-vacancy-grid">{filteredFeed.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div>}
+          {feedState === 'ready' && !filteredFeed.length ? <div className="ma-empty"><span><Glyph size={26}>⌕</Glyph></span><h3>Пока нет вакансий по этим условиям</h3><p>{active ? 'Попробуй другой период или дождись новых совпадений.' : me.profiles.length ? 'Выбери активный профиль.' : 'Сначала создай активный профиль.'}</p><button type="button" onClick={() => openScreen('profiles')}>Мои профили →</button></div> : null}
+          {feedState === 'ready' && feedNextCursor && <button className="ma-live-more" type="button" onClick={() => void loadMore()}>Показать ещё</button>}
           <div className="ma-feed-note"><Glyph size={15}>ⓘ</Glyph> В ленте только подтверждённые совпадения активного профиля.</div>
         </>}
         {screen === 'saved' && <><section className="ma-page-heading"><div><span className="ma-overline">АРХИВ</span><h1>Сохранённые <span className="ma-heading-count">{saved.length}</span></h1><p>Вакансии останутся здесь при переключении профиля.</p></div><span className="ma-heading-decoration"><Glyph size={25}>♧</Glyph></span></section>{saved.length ? <div className="ma-vacancy-grid">{saved.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div> : <div className="ma-empty"><span><Glyph size={27}>♧</Glyph></span><h3>Здесь пока пусто</h3><p>Нажми на закладку у интересной вакансии.</p><button type="button" onClick={() => openScreen('feed')}>Смотреть вакансии →</button></div>}</>}

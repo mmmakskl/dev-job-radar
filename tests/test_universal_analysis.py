@@ -21,6 +21,13 @@ CASES = json.loads(
 )
 
 
+@pytest.fixture(autouse=True)
+def disable_external_langfuse(monkeypatch):
+    from tg_vacancy_bot import config
+
+    monkeypatch.setattr(config, 'LANGFUSE_ENABLED', False)
+
+
 def _payload():
     from tg_vacancy_bot.llm.schemas import EXPECTED_FIELDS
 
@@ -126,10 +133,11 @@ def test_labeled_prefilter_report(capsys):
     assert 'course_ad' not in false_positive
 
 
-def test_universal_analyzer_uses_one_sdk_attempt(monkeypatch):
+def test_universal_analyzer_uses_one_sdk_attempt(monkeypatch, tmp_path):
     from tg_vacancy_bot.llm import mistral
     from tg_vacancy_bot.llm import universal
 
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
     create = AsyncMock(
         return_value=SimpleNamespace(
             choices=[
@@ -143,21 +151,35 @@ def test_universal_analyzer_uses_one_sdk_attempt(monkeypatch):
     client = SimpleNamespace(with_options=Mock(return_value=configured))
     monkeypatch.setattr(mistral, '_get_client', lambda: client)
     monkeypatch.setattr(universal, '_claim_daily_call', lambda _limit: True)
+    observation = Mock()
+    start_observation = Mock(return_value=observation)
+    monkeypatch.setattr(universal, 'start_mistral_observation', start_observation)
 
     result = asyncio.run(universal.analyze_universal_text('Hiring backend developer'))
 
     assert result.analysis.is_match
     assert create.await_count == 1
+    start_observation.assert_called_once()
+    observation.finish.assert_called_once_with(
+        response=create.return_value,
+        output_content=json.dumps(_payload()),
+        result_metadata={
+            'is_vacancy': True,
+            'confidence': 90,
+            'reason_code': 'vacancy_match',
+        },
+    )
     client.with_options.assert_called_once_with(max_retries=0)
     assert create.await_args.kwargs['response_format'] == universal_response_format(
         SCHEMA_VERSION, PROMPT_VERSION
     )
 
 
-def test_universal_analyzer_retries_transient_api_error(monkeypatch):
+def test_universal_analyzer_retries_transient_api_error(monkeypatch, tmp_path):
     from tg_vacancy_bot.llm import mistral
     from tg_vacancy_bot.llm import universal
 
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
     create = AsyncMock(
         side_effect=[
             TimeoutError(),
@@ -191,10 +213,69 @@ def test_universal_analyzer_retries_transient_api_error(monkeypatch):
     assert len(calls) == 2
 
 
-def test_universal_analyzer_does_not_retry_invalid_response(monkeypatch):
+def test_universal_rate_limit_persists_retry_after_without_burst_retry(
+    monkeypatch, tmp_path
+):
     from tg_vacancy_bot.llm import mistral
     from tg_vacancy_bot.llm import universal
 
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
+    error = RuntimeError('rate limited')
+    error.status_code = 429
+    error.response = SimpleNamespace(headers={'retry-after': '90'})
+    create = AsyncMock(side_effect=error)
+    configured = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(
+        mistral,
+        '_get_client',
+        lambda: SimpleNamespace(with_options=Mock(return_value=configured)),
+    )
+    monkeypatch.setattr(universal, '_claim_daily_call', lambda _limit: True)
+
+    with pytest.raises(
+        universal.AnalysisUnavailable, match='api_RuntimeError'
+    ) as error:
+        asyncio.run(universal.analyze_universal_text('Hiring backend developer'))
+
+    assert create.await_count == 1
+    assert 89 <= error.value.retry_after_seconds <= 90
+    assert universal.mistral_cooldown_remaining() > 0
+
+    with pytest.raises(universal.AnalysisUnavailable, match='api_rate_limit_cooldown'):
+        asyncio.run(universal.analyze_universal_text('Another vacancy'))
+    assert create.await_count == 1
+
+
+def test_universal_rate_limit_uses_bounded_fallback_cooldown(monkeypatch, tmp_path):
+    from tg_vacancy_bot.llm import mistral
+    from tg_vacancy_bot.llm import universal
+
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
+    error = RuntimeError('rate limited')
+    error.status_code = 429
+    configured = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=AsyncMock(side_effect=error))
+        )
+    )
+    monkeypatch.setattr(
+        mistral,
+        '_get_client',
+        lambda: SimpleNamespace(with_options=Mock(return_value=configured)),
+    )
+
+    with pytest.raises(universal.AnalysisUnavailable) as unavailable:
+        asyncio.run(universal.analyze_universal_text('Hiring backend developer'))
+    assert 59 <= unavailable.value.retry_after_seconds <= 60
+
+
+def test_universal_analyzer_does_not_retry_invalid_response(monkeypatch, tmp_path):
+    from tg_vacancy_bot.llm import mistral
+    from tg_vacancy_bot.llm import universal
+
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
     create = AsyncMock(
         return_value=SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content='not json'))]
@@ -215,12 +296,14 @@ def test_universal_analyzer_does_not_retry_invalid_response(monkeypatch):
     assert create.await_count == 1
 
 
-def test_quota_exhaustion_fails_closed_before_api(monkeypatch):
+def test_quota_exhaustion_fails_closed_before_api(monkeypatch, tmp_path):
     from tg_vacancy_bot.llm import universal
 
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
     monkeypatch.setattr(universal, '_claim_daily_call', lambda _limit: False)
     with pytest.raises(universal.AnalysisUnavailable, match='daily_limit'):
         asyncio.run(universal.analyze_universal_text('Hiring backend developer'))
+    assert universal.mistral_cooldown_remaining() > 0
 
 
 def test_training_benefits_do_not_hide_genuine_vacancies():

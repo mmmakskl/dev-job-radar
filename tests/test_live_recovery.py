@@ -17,6 +17,20 @@ from tg_vacancy_bot.llm.schemas import validate_analysis_result
 from tests.test_runtime_stability import _live_module
 
 
+def test_mistral_cooldown_wait_can_be_interrupted(tmp_path, monkeypatch):
+    live = _live_module(tmp_path, monkeypatch)
+
+    async def scenario():
+        shutdown = asyncio.Event()
+        waiting = asyncio.create_task(live._wait_for_mistral_cooldown(shutdown, 60))
+        await asyncio.sleep(0)
+        shutdown.set()
+        assert await waiting is True
+        assert await live._wait_for_mistral_cooldown(asyncio.Event(), 0.001) is False
+
+    asyncio.run(scenario())
+
+
 def test_main_lease_blocks_delivery_after_cancel(tmp_path, monkeypatch):
     from tg_vacancy_bot.telegram.delivery_gate import delivery_permission
 

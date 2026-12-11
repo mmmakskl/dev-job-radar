@@ -41,6 +41,16 @@ def _client(tmp_path, monkeypatch) -> TestClient:
     return TestClient(create_app(str(tmp_path)), base_url='https://testserver')
 
 
+def _feed_until_ready(client: TestClient, headers: dict[str, str], query: str = ''):
+    response = None
+    for _ in range(10):
+        response = client.get(f'/api/v1/candidate/feed{query}', headers=headers)
+        assert response.status_code == 200
+        if response.json()['state'] == 'ready':
+            return response.json()
+    raise AssertionError(f'Candidate feed did not finish matching: {response.json()}')
+
+
 def _profile_payload(name: str = 'Go Backend') -> dict:
     return {
         'name': name,
@@ -305,10 +315,9 @@ def test_candidate_web_feed_and_saved_archive_use_real_registry_and_owner(
         channel_name='jobs',
     )
 
-    feed = client.get('/api/v1/candidate/feed?bucket=all', headers=owner)
-    assert feed.status_code == 200
-    assert [item['vacancy_id'] for item in feed.json()['items']] == ['own']
-    assert feed.json()['items'][0]['title'] == 'Go role'
+    feed = _feed_until_ready(client, owner, '?bucket=all')
+    assert [item['vacancy_id'] for item in feed['items']] == ['own']
+    assert feed['items'][0]['title'] == 'Go role'
     assert (
         client.get('/api/v1/candidate/feed?bucket=all', headers=other).json()['items']
         == []
@@ -552,17 +561,62 @@ def test_feed_filters_apply_before_pagination_without_editing_profile(
             raw_text='Go developer',
         )
     headers = _headers(1)
-    page = client.get(
-        '/api/v1/candidate/feed?formats=remote&limit=1&offset=1', headers=headers
-    )
-    assert page.status_code == 200
-    assert page.json()['total'] == 2
-    assert [item['vacancy_id'] for item in page.json()['items']] == ['filter_2']
-    assert client.get('/api/v1/candidate/feed', headers=headers).json()['total'] == 3
+    page = _feed_until_ready(client, headers, '?formats=remote&limit=1&offset=1')
+    assert page['total'] == 2
+    assert [item['vacancy_id'] for item in page['items']] == ['filter_2']
+    assert _feed_until_ready(client, headers)['total'] == 3
     assert store.get_profile(1, profile.profile_id).version == profile.version
     assert (
         client.get(
             '/api/v1/candidate/feed?formats=invalid', headers=headers
+        ).status_code
+        == 422
+    )
+
+
+def test_feed_uses_stable_cursor_for_pages(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    store = CandidateStore(str(tmp_path / 'candidate_bot.sqlite3'))
+    store.create_profile(
+        1,
+        name='Go',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+    )
+    registry = VacancyRegistry(store.path)
+    for vacancy_id in ('page_a', 'page_b', 'page_c'):
+        registry.ingest(
+            vacancy_id=vacancy_id,
+            post_link=f'https://t.me/jobs/{vacancy_id}',
+            decision=decision_for(
+                'development', 'backend', 'backend_developer', 'Go', 'Go role'
+            ),
+            published_at='2026-10-04T08:00:00+00:00',
+            eligible_at='2026-10-04T08:01:00+00:00',
+            raw_text='Go developer',
+        )
+    headers = _headers(1)
+    first = _feed_until_ready(client, headers, '?limit=2')
+    assert [item['vacancy_id'] for item in first['items']] == ['page_a', 'page_b']
+    assert first['next_cursor']
+
+    second = client.get(
+        f"/api/v1/candidate/feed?limit=2&cursor={first['next_cursor']}",
+        headers=headers,
+    ).json()
+    assert [item['vacancy_id'] for item in second['items']] == ['page_c']
+    assert second['next_cursor'] is None
+    assert (
+        client.get(
+            '/api/v1/candidate/feed?cursor=not-valid!', headers=headers
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            f"/api/v1/candidate/feed?offset=1&cursor={first['next_cursor']}",
+            headers=headers,
         ).status_code
         == 422
     )
@@ -595,16 +649,13 @@ def test_feed_marks_incomplete_matching_and_scopes_rapid_profile_switch(
             raw_text='Go developer',
         )
     initial = client.get('/api/v1/candidate/feed', headers=headers).json()
-    assert initial == {
-        'profile_id': first.profile_id,
-        'profile_version': first.version,
-        'state': 'updating',
-        'items': [],
-        'total': 0,
-        'offset': 0,
-        'limit': 20,
-    }
-    ready = client.get('/api/v1/candidate/feed', headers=headers).json()
+    assert initial['profile_id'] == first.profile_id
+    assert initial['profile_version'] == first.version
+    assert initial['state'] == 'updating'
+    assert initial['total_is_final'] is False
+    assert initial['progress']['total'] == 2
+    assert all(item['vacancy_id'] in {'job_0', 'job_1'} for item in initial['items'])
+    ready = _feed_until_ready(client, headers)
     assert ready['state'] == 'ready'
     assert ready['total'] == 2
     second = store.create_profile(
@@ -634,6 +685,10 @@ def test_feed_without_active_profile_has_safe_empty_contract(tmp_path, monkeypat
         'total': 0,
         'offset': 3,
         'limit': 5,
+        'cursor': None,
+        'next_cursor': None,
+        'total_is_final': True,
+        'progress': {'processed': 0, 'total': 0},
     }
 
 
@@ -670,7 +725,7 @@ def test_feed_fails_closed_when_profile_changes_during_query(tmp_path, monkeypat
     assert store.get_active_profile(1).profile_id == second.profile_id
 
 
-def test_feed_database_busy_returns_empty_updating(tmp_path, monkeypatch):
+def test_feed_database_busy_returns_explicit_error(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     store = CandidateStore(str(tmp_path / 'candidate_bot.sqlite3'))
     profile = store.create_profile(
@@ -684,9 +739,10 @@ def test_feed_database_busy_returns_empty_updating(tmp_path, monkeypatch):
     def busy(*args, **kwargs):
         raise sqlite3.OperationalError('database is locked')
 
-    monkeypatch.setattr(VacancyRegistry, 'list_personal_matches', busy)
+    monkeypatch.setattr(VacancyRegistry, 'personal_matching_progress', busy)
     response = client.get('/api/v1/candidate/feed', headers=_headers(1))
     assert response.status_code == 200
     assert response.json()['profile_id'] == profile.profile_id
-    assert response.json()['state'] == 'updating'
+    assert response.json()['state'] == 'error'
+    assert response.json()['error_reason'] == 'database_unavailable'
     assert response.json()['items'] == []

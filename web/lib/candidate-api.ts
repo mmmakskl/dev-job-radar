@@ -74,11 +74,16 @@ export type FeedFilters = { formats: string[]; geography: string[]; vacancyLangu
 export type CandidateFeed = {
   profile_id?: string | null;
   profile_version?: number | null;
-  state?: 'ready' | 'updating';
+  state?: 'ready' | 'updating' | 'error';
   items: CandidateVacancy[];
   total: number;
   offset?: number;
   limit?: number;
+  cursor?: string | null;
+  next_cursor?: string | null;
+  total_is_final?: boolean;
+  progress?: { processed: number; total: number };
+  error_reason?: string | null;
 };
 
 export class CandidateApi {
@@ -105,8 +110,9 @@ export class CandidateApi {
   }
 
   me() { return this.request<CandidateMe>('/me'); }
-  feed(bucket: 'all' | 'new' | 'older' | 'undated', offset = 0, limit = 20, filters?: FeedFilters) {
+  feed(bucket: 'all' | 'new' | 'older' | 'undated', offset = 0, limit = 5, filters?: FeedFilters, cursor?: string | null) {
     const params = new URLSearchParams({ bucket, offset: String(offset), limit: String(limit) });
+    if (cursor) params.set('cursor', cursor);
     filters?.formats.forEach(value => params.append('formats', value));
     filters?.geography.forEach(value => params.append('geography', value));
     filters?.vacancyLanguages.forEach(value => params.append('vacancy_languages', value));

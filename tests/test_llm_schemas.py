@@ -1,6 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,6 +12,13 @@ from tg_vacancy_bot.llm.schemas import (
     validate_analysis_result,
 )
 from tg_vacancy_bot.models import NOT_SPECIFIED
+
+
+@pytest.fixture(autouse=True)
+def disable_external_langfuse(monkeypatch):
+    from tg_vacancy_bot import config
+
+    monkeypatch.setattr(config, 'LANGFUSE_ENABLED', False)
 
 
 def valid_payload(**overrides) -> dict:
@@ -224,25 +232,30 @@ def test_legacy_analyzer_passes_schema_to_api(monkeypatch) -> None:
 
         async def create(self, **kwargs):
             self.requests.append(kwargs)
-            return SimpleNamespace(
+            self.response = SimpleNamespace(
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(content=json.dumps(valid_payload()))
                     )
                 ]
             )
+            return self.response
 
     completions = FakeCompletions()
     fake_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     fake_client.with_options = lambda **_kwargs: fake_client
     monkeypatch.setattr(mistral, "client", fake_client)
     monkeypatch.setattr(universal, "_claim_daily_call", lambda _limit: True)
+    observation = Mock()
+    start_observation = Mock(return_value=observation)
+    monkeypatch.setattr(mistral, 'start_mistral_observation', start_observation)
 
     result = asyncio.run(mistral.analyze_text("Go vacancy"))
 
     assert result.primary_roles == ["Backend"]
     assert len(completions.requests) == 1
     assert completions.requests[0]["response_format"] == legacy_response_format()
+    observation.finish.assert_called_once()
 
 
 def test_legacy_analysis_respects_shared_daily_quota(monkeypatch) -> None:

@@ -13,6 +13,7 @@ from tg_vacancy_bot.llm.schemas import (
     InvalidAnalysisResultError,
     validate_analysis_result,
 )
+from tg_vacancy_bot.llm.langfuse_tracing import start_mistral_observation
 from tg_vacancy_bot.llm.response_schemas import legacy_response_format
 from tg_vacancy_bot.models import VacancyAnalysis
 
@@ -51,6 +52,15 @@ async def analyze_text(vacancy_text: str) -> VacancyAnalysis | None:
             logging.warning('[MISTRAL] Daily quota exhausted')
             return None
         response_text = None
+        observation = start_mistral_observation(
+            name='mistral-legacy-analysis',
+            model=config.MISTRAL_MODEL,
+            attempt=attempt + 1,
+            input_content={
+                'system': config.MISTRAL_SYSTEM_PROMPT,
+                'user': vacancy_text,
+            },
+        )
         try:
             response = (
                 await _get_client()
@@ -69,12 +79,28 @@ async def analyze_text(vacancy_text: str) -> VacancyAnalysis | None:
             response_text = response.choices[0].message.content
             if not response_text:
                 logging.warning("[MISTRAL] Пустой ответ от API")
+                if observation:
+                    observation.finish(
+                        response=response,
+                        result_metadata={'result': 'empty_response'},
+                    )
                 return None
 
             result = json.loads(response_text)
-            return validate_analysis_result(result)
+            analysis = validate_analysis_result(result)
+            if observation:
+                observation.finish(
+                    response=response,
+                    output_content=response_text,
+                    result_metadata={
+                        'is_match': analysis.is_match,
+                    },
+                )
+            return analysis
 
         except (APIError, json.JSONDecodeError, InvalidAnalysisResultError) as exc:
+            if observation:
+                observation.finish(error=exc)
             logging.warning(
                 "[MISTRAL] Ошибка попытки %d/%d (%s)",
                 attempt + 1,
@@ -88,7 +114,13 @@ async def analyze_text(vacancy_text: str) -> VacancyAnalysis | None:
             delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
             logging.info("[MISTRAL] Повтор через %d сек.", delay)
             await asyncio.sleep(delay)
+        except asyncio.CancelledError as exc:
+            if observation:
+                observation.finish(error=exc)
+            raise
         except Exception as exc:
+            if observation:
+                observation.finish(error=exc)
             logging.error("[MISTRAL] Непредвиденная ошибка (%s)", type(exc).__name__)
             return None
 

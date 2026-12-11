@@ -32,6 +32,8 @@ make init
 
 `make init` creates a virtual environment, installs runtime and development dependencies, creates `.env` if missing, and prepares `data/`. Edit `.env` and set at least `API_ID`, `API_HASH`, `MISTRAL_API_KEY`, and `GOOGLE_SHEET_URL`. Place the Google service-account JSON at `credentials.json`, or set `GOOGLE_CREDENTIALS_PATH` to its location.
 
+Optional Mistral tracing uses Langfuse when `LANGFUSE_ENABLED=true` and both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set; `LANGFUSE_BASE_URL` defaults to `http://localhost:3000`. Traces include model, latency, token usage, attempt number, result category, and error type. Vacancy text and model output are excluded unless `LANGFUSE_CAPTURE_CONTENT=true` is explicitly enabled. The Langfuse 5.x SDK requires a self-hosted server version 4.59.0 or newer.
+
 ```bash
 make auth       # authorize the Telegram userbot via QR code
 make channels   # discover accessible Telegram channels
@@ -56,7 +58,7 @@ In Premium search results, choosing “Добавить канал в источ
 3. Run `make candidate-bot` alongside the live collector. Start the bot in Telegram, create and activate a profile, then use its feed or Mini App.
 4. For the Mini App, configure the public HTTPS `CANDIDATE_MINIAPP_URL` and the admin/candidate web service. Browser login can also use a one-time code issued by the bot.
 
-The Mini App and bot use the same profile and registry. In the Mini App, temporary feed filters narrow the active profile's matches without changing its settings or notifications; persistent filters are edited in the profile. Missing source text is shown as unavailable; the application does not invent a description.
+The Mini App and bot use the same profile and registry. After a profile change, the Mini App prepares matches in bounded background batches and can show confirmed vacancies as they become available; pages contain up to five vacancies and use a stable cursor for navigation. Temporary feed filters narrow the active profile's matches without changing its settings or notifications; persistent filters are edited in the profile. Missing source text is shown as unavailable; the application does not invent a description.
 
 AI Engineering offers AI Engineer and Applied AI Engineer profiles. Data/ML offers Data Scientist, Data Engineer, ML Engineer and MLOps Engineer. Existing AI Engineer profiles retain their preferences when moved to AI Engineering. Role-specific skills and Premium search queries use the same profile filters as the rest of the catalog.
 
@@ -77,7 +79,7 @@ Operators can inspect a batch with `PYTHONPATH=src python scripts/prune_registry
 | Purpose | Variables |
 | --- | --- |
 | Telegram userbot | `API_ID`, `API_HASH`, `SESSION_NAME` |
-| Analysis and export | `MISTRAL_API_KEY`, `MISTRAL_DAILY_LIMIT`, `GOOGLE_SHEET_URL`, `GOOGLE_CREDENTIALS_PATH` |
+| Analysis and export | `MISTRAL_API_KEY`, `MISTRAL_DAILY_LIMIT`, `LANGFUSE_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_CAPTURE_CONTENT`, `GOOGLE_SHEET_URL`, `GOOGLE_CREDENTIALS_PATH` |
 | Candidate Bot | `CANDIDATE_BOT_ENABLED`, `CANDIDATE_BOT_TOKEN`, `CANDIDATE_BOT_CHANNEL`, `CANDIDATE_BOT_ALLOWED_USER_IDS`, `CANDIDATE_PROFILE_DELIVERY_ENABLED` |
 | Web access | `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, `ADMIN_ALLOWED_HOSTS`, `ADMIN_COOKIE_SECURE`, `CANDIDATE_MINIAPP_URL` |
 | Optional search | `CANDIDATE_CATALOG_SEARCH_ENABLED`, `PREMIUM_GLOBAL_SEARCH_ENABLED`, `THREADS_ENABLED` |

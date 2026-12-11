@@ -124,6 +124,26 @@ def test_warm_personal_match_lookup_uses_bounded_sqlite_connections(tmp_path):
     assert calls <= 2
 
 
+def test_invalid_saved_analysis_is_terminal_for_profile_matching(tmp_path):
+    registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
+    active = profile(registry)
+    ingest(registry)
+    with registry._connect() as connection:
+        connection.execute(
+            "UPDATE registry_analyses SET decision_json='not-json' WHERE vacancy_id=?",
+            ('jobs_1',),
+        )
+
+    assert registry.list_personal_matches(1, limit=0, match_batch_limit=1) == []
+    assert registry.personal_matching_progress(active) == (1, 1)
+    assert registry.personal_matching_complete(1, active.profile_id, active.version)
+    with registry._connect() as connection:
+        row = connection.execute(
+            'SELECT status,reason_code FROM registry_profile_matches'
+        ).fetchone()
+    assert tuple(row) == ('review', 'invalid_analysis_payload')
+
+
 def test_pending_personal_matches_exclude_already_sent_vacancies(tmp_path):
     from tg_vacancy_bot.telegram.candidate_delivery_worker import PersonalDeliveryStore
 

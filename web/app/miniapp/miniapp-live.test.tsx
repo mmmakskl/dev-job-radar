@@ -70,8 +70,8 @@ it.each(['profile', 'version'])('recovers when the active %s changes externally'
     if (input.endsWith('/me')) return changed ? identity : response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
     if (input.includes('/feed')) return response(changed
-      ? { profile_id: nextProfile.profile_id, profile_version: nextProfile.version, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 }
-      : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+      ? { profile_id: nextProfile.profile_id, profile_version: nextProfile.version, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 5 }
+      : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 });
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -92,7 +92,7 @@ it('discovers an externally activated profile when refreshing an empty feed', as
   vi.stubGlobal('fetch', vi.fn((input: string) => {
     if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [{ ...liveProfile, is_active: active }], active_profile_id: active ? 'p1' : null });
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
-    if (input.includes('/feed')) return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+    if (input.includes('/feed')) return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 });
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -112,8 +112,8 @@ it.each(['focus', 'visibilitychange'])('refreshes profile and clears old cards o
     if (input.endsWith('/me')) return changed ? pending : response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
     if (input.includes('/feed')) return response(changed
-      ? { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 }
-      : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+      ? { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 5 }
+      : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 });
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -142,8 +142,8 @@ it.each(['failure', 'timeout'])('allows safe retry after profile sync %s', async
     }
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
     if (input.includes('/feed')) return response(state === 'initial'
-      ? { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 }
-      : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 });
+      ? { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 }
+      : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 5 });
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -186,8 +186,8 @@ it.each(['mismatched profile', 'feed error', 'feed timeout'])('offers retry afte
       if (changed && !recovered && scenario === 'feed error') return Promise.reject(new Error('offline'));
       if (changed && !recovered && scenario === 'feed timeout') return pending;
       return response(changed
-        ? { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 20 }
-        : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+        ? { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, title: 'New vacancy' }], total: 1, offset: 0, limit: 5 }
+        : { profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 });
     }
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
@@ -214,7 +214,7 @@ it.each(['refresh', 'filters', 'page'])('stops a stalled %s feed request and all
   vi.stubGlobal('fetch', vi.fn((input: string) => {
     if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
-    if (input.includes('/feed')) return stalled ? new Promise<Response>(() => {}) : response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 2, offset: 0, limit: 20 });
+    if (input.includes('/feed')) return stalled ? new Promise<Response>(() => {}) : response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 2, offset: 0, limit: 5, next_cursor: 'more' });
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -242,7 +242,7 @@ it.each(['bucket', 'filters'])('uses the latest %s selected during profile synch
   vi.stubGlobal('fetch', vi.fn((input: string) => {
     if (input.endsWith('/me')) return syncing ? pending : response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1' });
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
-    if (input.includes('/feed')) { feedUrls.push(input); return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 }); }
+    if (input.includes('/feed')) { feedUrls.push(input); return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 }); }
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -277,7 +277,7 @@ it.each(['activate', 'save'])('preserves feed choices made while profile %s is p
     if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile, other], active_profile_id: changed && operation === 'activate' ? 'p2' : 'p1' });
     if ((input.endsWith('/profiles/p2/activate') && init?.method === 'POST') || (input.endsWith('/profiles/p1') && init?.method === 'PUT')) return mutation;
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
-    if (input.includes('/feed')) { urls.push(input); return response({ profile_id: changed && operation === 'activate' ? 'p2' : 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 }); }
+    if (input.includes('/feed')) { urls.push(input); return response({ profile_id: changed && operation === 'activate' ? 'p2' : 'p1', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 }); }
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
@@ -313,11 +313,11 @@ it('ignores a late old-profile page after switching profiles', async () => {
     if (input.endsWith('/profiles/p2/activate') && init?.method === 'POST') { activeId = 'p2'; return response(other); }
     if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
     if (input.includes('/feed')) {
-      const offset = new URL(input, 'http://localhost').searchParams.get('offset');
-      if (offset === '1') return oldPage;
+      const params = new URL(input, 'http://localhost').searchParams;
+      if (params.has('cursor')) return oldPage;
       return response(activeId === 'p1'
-        ? { items: [liveVacancy], total: 2 }
-        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, vacancy_id: 'other-1', title: 'Other vacancy' }], total: 1, offset: 0, limit: 20 });
+        ? { items: [liveVacancy], total: 2, next_cursor: 'page-next' }
+        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, vacancy_id: 'other-1', title: 'Other vacancy' }], total: 1, offset: 0, limit: 5 });
     }
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
@@ -346,7 +346,7 @@ it('ignores old refresh and filter responses after profile activation', async ()
       feedCalls += 1;
       if (activeId === 'p1' && feedCalls > 1) return new Promise<Response>(resolve => { pending.push(resolve); });
       return response(activeId === 'p1' ? { items: [liveVacancy], total: 1 }
-        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, vacancy_id: 'other-1', title: 'Other vacancy' }], total: 1, offset: 0, limit: 20 });
+        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [{ ...liveVacancy, vacancy_id: 'other-1', title: 'Other vacancy' }], total: 1, offset: 0, limit: 5 });
     }
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
@@ -389,7 +389,7 @@ it('clears feed cards while an active profile edit is being saved', async () => 
   resolveEdit(await response({ ...liveProfile, version: 2 }));
 });
 
-it('keeps the feed empty when the server reports updating or another profile', async () => {
+it('shows confirmed partial matches while updating and isolates another profile', async () => {
   let feedCalls = 0;
   vi.stubGlobal('fetch', vi.fn((input: string) => {
     if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', profile_state: 'single' });
@@ -397,19 +397,36 @@ it('keeps the feed empty when the server reports updating or another profile', a
     if (input.includes('/feed')) {
       feedCalls += 1;
       return response(feedCalls === 1
-        ? { profile_id: 'p1', profile_version: 1, state: 'updating', items: [liveVacancy], total: 1, offset: 0, limit: 20 }
-        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 20 });
+        ? { profile_id: 'p1', profile_version: 1, state: 'updating', items: [liveVacancy], total: 1, offset: 0, limit: 5 }
+        : { profile_id: 'p2', profile_version: 1, state: 'ready', items: [liveVacancy], total: 1, offset: 0, limit: 5 });
     }
     if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
     return response({}, 404);
   }));
   render(<MiniappPage/>);
   await screen.findByRole('status');
-  expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
+  expect(screen.getByText('Live vacancy')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
   await waitFor(() => expect(feedCalls).toBe(2));
   expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
   expect(screen.getByRole('status')).toHaveTextContent(/обновля/i);
+});
+
+it('surfaces a feed preparation error instead of polling indefinitely', async () => {
+  let feedCalls = 0;
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1, first_name: 'Tester' }, profiles: [liveProfile], active_profile_id: 'p1', profile_state: 'single' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) {
+      feedCalls += 1;
+      return response({ profile_id: 'p1', profile_version: 1, state: 'error', items: [], total: 0, offset: 0, limit: 5, error_reason: 'database_unavailable' });
+    }
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/не удалось прочитать реестр/i);
+  expect(feedCalls).toBe(1);
 });
 
 it('does not display feed cards when active profile state is ambiguous', async () => {

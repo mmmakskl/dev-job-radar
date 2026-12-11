@@ -86,6 +86,7 @@ class RegistryMatch:
     eligible_at: str
     matched_profiles: tuple[CandidateProfile, ...]
     callback_key: str
+    sort_at: str | None = None
 
 
 class VacancyRegistry:
@@ -649,6 +650,27 @@ class VacancyRegistry:
                 vacancy = self._vacancy(row)
                 decision = vacancy.decision
                 if decision is None:
+                    if vacancy.unavailable_reason == 'invalid_saved_analysis':
+                        c.execute(
+                            '''INSERT OR IGNORE INTO registry_profile_matches
+                            VALUES (?,?,?,?,?,?,?,?,?)''',
+                            (
+                                vacancy.analysis_id,
+                                profile.profile_id,
+                                profile.version,
+                                MATCHER_VERSION,
+                                telegram_user_id,
+                                'review',
+                                'invalid_analysis_payload',
+                                json.dumps(
+                                    {
+                                        'status': 'review',
+                                        'reason_code': 'invalid_analysis_payload',
+                                    }
+                                ),
+                                _now(),
+                            ),
+                        )
                     continue
                 classification = next(
                     (
@@ -684,6 +706,7 @@ class VacancyRegistry:
                     ),
                 )
             query = '''SELECT v.*,a.decision_json,a.reason_code,a.raw_text,a.prompt_version,
+                    COALESCE(v.published_at,v.discovered_at) AS feed_sort_at,
                     card.callback_key,m.evidence_json
                 FROM registry_vacancies v
                 JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
@@ -742,6 +765,7 @@ class VacancyRegistry:
                     row['eligible_at'],
                     (profile,),
                     row['callback_key'] or callback_key_for(row['vacancy_id']),
+                    row['feed_sort_at'],
                 )
             )
         return result
@@ -770,6 +794,35 @@ class VacancyRegistry:
         with self._connect() as connection:
             return connection.execute(query, parameters).fetchone() is None
 
+    def personal_matching_progress(self, profile: CandidateProfile) -> tuple[int, int]:
+        """Return terminally processed and eligible analysis counts for a profile."""
+        where = ''' FROM registry_vacancies v
+            JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
+            WHERE v.eligible_at IS NOT NULL AND a.decision_json IS NOT NULL'''
+        parameters: list[object] = []
+        if profile.preferences.get('profile_contract') == PROFILE_CONTRACT:
+            where += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
+            parameters.extend((*CURRENT_COMPATIBLE_PROMPT_VERSIONS, ''))
+        with self._connect() as connection:
+            total = int(
+                connection.execute('SELECT COUNT(*)' + where, parameters).fetchone()[0]
+            )
+            processed = int(
+                connection.execute(
+                    '''SELECT COUNT(*)''' + where + ''' AND EXISTS (
+                        SELECT 1 FROM registry_profile_matches m
+                        WHERE m.analysis_id=a.analysis_id AND m.profile_id=?
+                          AND m.profile_version=? AND m.matcher_version=?)''',
+                    [
+                        *parameters,
+                        profile.profile_id,
+                        profile.version,
+                        MATCHER_VERSION,
+                    ],
+                ).fetchone()[0]
+            )
+        return processed, total
+
     def personal_feed_page(
         self,
         profile: CandidateProfile,
@@ -780,7 +833,8 @@ class VacancyRegistry:
         older_days: int,
         limit: int,
         offset: int,
-    ) -> tuple[list[RegistryMatch], int]:
+        cursor: tuple[str, str] | None = None,
+    ) -> tuple[list[RegistryMatch], int, bool]:
         """Count and page confirmed current-version matches after feed filters."""
         from tg_vacancy_bot.profile_matcher import match_candidate_filters
 
@@ -841,13 +895,25 @@ class VacancyRegistry:
             total = int(
                 connection.execute('SELECT COUNT(*)' + where, parameters).fetchone()[0]
             )
+            page_where = where
+            page_parameters = list(parameters)
+            if cursor is not None:
+                page_where += ''' AND (
+                    COALESCE(v.published_at,v.discovered_at) < ?
+                    OR (COALESCE(v.published_at,v.discovered_at) = ? AND v.vacancy_id > ?)
+                )'''
+                page_parameters.extend((cursor[0], cursor[0], cursor[1]))
+            page_offset = 0 if cursor is not None else max(0, offset)
             rows = connection.execute(
                 '''SELECT v.*,a.decision_json,a.reason_code,a.raw_text,a.prompt_version,
+                    COALESCE(v.published_at,v.discovered_at) AS feed_sort_at,
                     card.callback_key,m.evidence_json'''
-                + where
+                + page_where
                 + ' ORDER BY COALESCE(v.published_at,v.discovered_at) DESC,v.vacancy_id LIMIT ? OFFSET ?',
-                [*parameters, limit, offset],
+                [*page_parameters, max(0, limit) + 1, page_offset],
             ).fetchall()
+        has_more = len(rows) > limit
+        rows = rows[:limit]
         matches = []
         for row in rows:
             decision = decision_from_payload(json.loads(row['decision_json']))
@@ -861,9 +927,10 @@ class VacancyRegistry:
                     row['eligible_at'],
                     (profile,),
                     row['callback_key'] or callback_key_for(row['vacancy_id']),
+                    row['feed_sort_at'],
                 )
             )
-        return matches, total
+        return matches, total, has_more
 
     def count_personal_matches(self, telegram_user_id: int) -> int:
         """Count the active profile's confirmed matches without loading cards."""
