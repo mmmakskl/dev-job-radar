@@ -432,7 +432,7 @@ async def _wait_for_mistral_retry(
             await asyncio.to_thread(
                 telemetry.heartbeat,
                 status='degraded',
-                degraded_reason='mistral_rate_limit_recovery',
+                degraded_reason='mistral_quota_recovery',
                 settings_revision=config.SETTINGS_REVISION,
             )
         remaining = max(
@@ -470,7 +470,7 @@ async def _publish_recovery_heartbeat(
         await asyncio.to_thread(
             telemetry.heartbeat,
             status='degraded',
-            degraded_reason='mistral_rate_limit_recovery',
+            degraded_reason='mistral_quota_recovery',
             settings_revision=config.SETTINGS_REVISION,
         )
         try:
@@ -521,7 +521,7 @@ async def attach_listener_and_replay(
             ):
                 raise
             logging.warning(
-                'Mistral rate limit paused history replay; retrying the original interval.'
+                'Mistral quota response paused history replay; retrying the original interval.'
             )
             if await _wait_for_mistral_retry(
                 telemetry,
@@ -1146,11 +1146,11 @@ async def _run_main(
                 await asyncio.to_thread(
                     telemetry.heartbeat,
                     status='degraded',
-                    degraded_reason='mistral_rate_limit_recovery',
+                    degraded_reason='mistral_quota_recovery',
                     settings_revision=config.SETTINGS_REVISION,
                 )
                 logging.warning(
-                    'Mistral cooldown active; recovery will resume in %.0f seconds.',
+                    'Mistral quota cooldown active; recovery will resume in %.0f seconds.',
                     cooldown,
                 )
                 cooldown_deadline = asyncio.get_running_loop().time() + cooldown
@@ -1166,7 +1166,7 @@ async def _run_main(
                         await asyncio.to_thread(
                             telemetry.heartbeat,
                             status='degraded',
-                            degraded_reason='mistral_rate_limit_recovery',
+                            degraded_reason='mistral_quota_recovery',
                             settings_revision=config.SETTINGS_REVISION,
                         )
         await client.start()

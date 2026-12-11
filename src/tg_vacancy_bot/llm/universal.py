@@ -439,10 +439,15 @@ async def analyze_universal_text(text: str) -> UniversalDecision:
             if observation:
                 observation.finish(error=exc)
             status_code = getattr(exc, 'status_code', None)
-            if status_code == 429:
+            if status_code in {402, 429}:
                 retry_after = _record_mistral_cooldown(_retry_after_seconds(exc))
+                reason = (
+                    'api_payment_required'
+                    if status_code == 402
+                    else f'api_{type(exc).__name__}'
+                )
                 raise AnalysisUnavailable(
-                    f'api_{type(exc).__name__}',
+                    reason,
                     retry_after_seconds=retry_after,
                 ) from None
             retryable = status_code is None or (

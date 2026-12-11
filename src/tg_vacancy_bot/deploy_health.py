@@ -26,7 +26,7 @@ def bot_is_ready(
         if (
             not allow_guarded_recovery
             or heartbeat['status'] != 'degraded'
-            or heartbeat.get('degraded_reason') != 'mistral_rate_limit_recovery'
+            or heartbeat.get('degraded_reason') != 'mistral_quota_recovery'
         ):
             return False
         admin_dir = path.parent

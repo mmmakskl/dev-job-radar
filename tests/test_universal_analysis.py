@@ -271,6 +271,34 @@ def test_universal_rate_limit_uses_bounded_fallback_cooldown(monkeypatch, tmp_pa
     assert 59 <= unavailable.value.retry_after_seconds <= 60
 
 
+def test_universal_payment_required_uses_bounded_fallback_cooldown(
+    monkeypatch, tmp_path
+):
+    from tg_vacancy_bot.llm import mistral
+    from tg_vacancy_bot.llm import universal
+
+    monkeypatch.setattr(universal.config, 'DATA_DIR', str(tmp_path))
+    error = RuntimeError('payment required')
+    error.status_code = 402
+    configured = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=AsyncMock(side_effect=error))
+        )
+    )
+    monkeypatch.setattr(
+        mistral,
+        '_get_client',
+        lambda: SimpleNamespace(with_options=Mock(return_value=configured)),
+    )
+
+    with pytest.raises(
+        universal.AnalysisUnavailable, match='api_payment_required'
+    ) as unavailable:
+        asyncio.run(universal.analyze_universal_text('Hiring backend developer'))
+    assert 59 <= unavailable.value.retry_after_seconds <= 60
+    assert universal.mistral_cooldown_remaining() > 0
+
+
 def test_universal_analyzer_does_not_retry_invalid_response(monkeypatch, tmp_path):
     from tg_vacancy_bot.llm import mistral
     from tg_vacancy_bot.llm import universal

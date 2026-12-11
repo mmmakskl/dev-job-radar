@@ -49,7 +49,7 @@ def test_deploy_readiness_accepts_only_guarded_mistral_recovery(tmp_path):
         json.dumps(
             {
                 'status': 'degraded',
-                'degraded_reason': 'mistral_rate_limit_recovery',
+                'degraded_reason': 'mistral_quota_recovery',
                 'updated_at': now.isoformat(),
             }
         )
