@@ -404,8 +404,9 @@ it('shows confirmed partial matches while updating and isolates another profile'
     return response({}, 404);
   }));
   render(<MiniappPage/>);
-  await screen.findByRole('status');
+  await screen.findByText('Live vacancy');
   expect(screen.getByText('Live vacancy')).toBeInTheDocument();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Обновить вакансии' }));
   await waitFor(() => expect(feedCalls).toBe(2));
   expect(screen.queryByText('Live vacancy')).not.toBeInTheDocument();
