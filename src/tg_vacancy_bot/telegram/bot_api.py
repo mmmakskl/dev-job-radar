@@ -15,6 +15,10 @@ class BotApiRejected(BotApiError):
     """Telegram explicitly rejected the request before creating a message."""
 
 
+class BotApiConflict(BotApiError):
+    """Telegram rejected a request because another operation conflicts."""
+
+
 class TelegramBotApi:
     """Uses Bot API HTTPS requests without introducing a second SDK dependency."""
 
@@ -108,11 +112,19 @@ class TelegramBotApi:
             with urlopen(request, timeout=timeout) as response:
                 body = json.loads(response.read().decode('utf-8'))
         except HTTPError as exc:
+            if exc.code == 409:
+                raise BotApiConflict(
+                    f'Bot API request {method} returned HTTP 409 Conflict'
+                ) from exc
             if exc.code in {400, 401, 403, 404, 429}:
                 raise BotApiRejected(f'Bot API request {method} was rejected') from exc
             raise BotApiError(f'Bot API request {method} failed') from exc
         except (URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise BotApiError(f'Bot API request {method} failed') from exc
         if not body.get('ok'):
+            if body.get('error_code') == 409:
+                raise BotApiConflict(
+                    f'Bot API request {method} returned error code 409 Conflict'
+                )
             raise BotApiRejected(f'Bot API request {method} was rejected')
         return body.get('result')

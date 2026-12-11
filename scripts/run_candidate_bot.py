@@ -14,6 +14,7 @@ from tg_vacancy_bot.logging_config import configure_logging
 from tg_vacancy_bot.runtime import install_shutdown_signal_handlers
 from tg_vacancy_bot.telegram.bot_api import TelegramBotApi
 from tg_vacancy_bot.telegram.candidate_bot import CandidateBot
+from tg_vacancy_bot.telegram.candidate_bot_lock import CandidateBotInstanceLock
 from tg_vacancy_bot.telegram.candidate_store import CandidateStore
 from tg_vacancy_bot.registry import VacancyRegistry
 from tg_vacancy_bot.registry_retention import run_retention_cycle
@@ -104,9 +105,7 @@ async def run_retention(shutdown_event: asyncio.Event) -> None:
         delay = 86400
 
 
-async def main() -> None:
-    """Runs long polling until SIGINT or SIGTERM without using a webhook."""
-    config.validate_candidate_bot_settings()
+async def _run_candidate_bot() -> None:
     shutdown_event = asyncio.Event()
     install_shutdown_signal_handlers(shutdown_event)
     api = TelegramBotApi(config.CANDIDATE_BOT_TOKEN)
@@ -181,6 +180,14 @@ async def main() -> None:
             return_exceptions=True,
         )
         await asyncio.to_thread(write_heartbeat, heartbeat_path, 'stopped')
+
+
+async def main() -> None:
+    """Runs one Bot API poller per shared data directory."""
+    config.validate_candidate_bot_settings()
+    lock_path = Path(config.DATA_DIR) / 'admin' / 'candidate-bot.lock'
+    with CandidateBotInstanceLock(lock_path):
+        await _run_candidate_bot()
 
 
 if __name__ == '__main__':

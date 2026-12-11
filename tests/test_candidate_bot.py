@@ -4,9 +4,11 @@ import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
+import pytest
+
 from tg_vacancy_bot.telegram.candidate_bot import CandidateBot
 from tg_vacancy_bot.telegram.candidate_store import CandidateStore
-from tg_vacancy_bot.telegram.bot_api import BotApiError
+from tg_vacancy_bot.telegram.bot_api import BotApiConflict, BotApiError
 
 
 class FakeBotApi:
@@ -78,6 +80,18 @@ def test_cancel_without_draft_replies_explicitly(tmp_path):
     bot = CandidateBot(api, store, {1})
     asyncio.run(bot.handle_update(message(1, '/cancel')))
     assert api.messages[-1][1] == 'Нет активной настройки профиля.'
+
+
+def test_long_polling_stops_retrying_after_bot_api_conflict(tmp_path):
+    store, _ = make_store(tmp_path)
+    api = FakeBotApi()
+    api.get_updates = AsyncMock(side_effect=BotApiConflict('HTTP 409 conflict'))
+    bot = CandidateBot(api, store, {1})
+
+    with pytest.raises(BotApiConflict):
+        asyncio.run(bot.run(asyncio.Event()))
+
+    api.get_updates.assert_awaited_once()
 
 
 def test_login_command_issues_private_browser_code(tmp_path, monkeypatch):

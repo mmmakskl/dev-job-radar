@@ -21,7 +21,7 @@ from tg_vacancy_bot.telegram.candidate_card_formatter import (
     format_legacy_card,
 )
 from tg_vacancy_bot.telegram.candidate_delivery_worker import personal_card
-from tg_vacancy_bot.telegram.bot_api import BotApiError
+from tg_vacancy_bot.telegram.bot_api import BotApiConflict, BotApiError
 from tg_vacancy_bot.telegram.candidate_search import CandidateSearch
 from tg_vacancy_bot.telegram.candidate_store import (
     CandidateProfile,
@@ -667,6 +667,13 @@ class CandidateBot:
                     if isinstance(update_id, int):
                         offset = update_id + 1
                     await self.handle_update(update)
+            except BotApiConflict:
+                logging.critical(
+                    'Telegram Bot API returned 409 Conflict during polling; '
+                    'another process may be using the same bot token. Stopping '
+                    'this worker instead of retrying every 5 seconds.'
+                )
+                raise
             except Exception:
                 logging.exception('Ошибка long polling пользовательского бота')
                 try:

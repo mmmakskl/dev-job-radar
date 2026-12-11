@@ -40,6 +40,8 @@ docker compose --profile candidate ps
 
 The script builds the image unless `SKIP_IMAGE_BUILD=1` is set; only use that setting when the intended image is already loaded. The production script starts the Candidate Bot profile, so its required configuration must be present.
 
+Candidate Bot holds an OS lock under `data/admin/` for the lifetime of its long-polling process, preventing duplicate pollers that share the data volume. A Telegram Bot API `409 Conflict` is treated as a fatal polling error rather than retried every five seconds. If it appears, check for another process or host using the same bot token; the local lock cannot coordinate separate servers.
+
 ## Verify and recover
 
 ```bash
