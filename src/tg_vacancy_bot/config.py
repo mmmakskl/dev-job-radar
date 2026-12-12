@@ -63,6 +63,22 @@ SESSION_NAME = resolve_session_path(
     session_path=os.getenv('SESSION_PATH') or None,
 )
 MISTRAL_API_KEY = os.getenv('MISTRAL_API_KEY', '')
+CLOUDFLARE_API_TOKEN = os.getenv('CLOUDFLARE_API_TOKEN', '')
+CLOUDFLARE_ACCOUNT_ID = os.getenv('CLOUDFLARE_ACCOUNT_ID', '')
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
+OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
+
+
+def router_enabled() -> bool:
+    """Use the free provider pool when at least one new key is configured."""
+    return bool(
+        CLOUDFLARE_API_TOKEN
+        or CLOUDFLARE_ACCOUNT_ID
+        or GEMINI_API_KEY
+        or OPENROUTER_API_KEY
+    )
+
+
 LANGFUSE_PUBLIC_KEY = os.getenv('LANGFUSE_PUBLIC_KEY', '')
 LANGFUSE_SECRET_KEY = os.getenv('LANGFUSE_SECRET_KEY', '')
 LANGFUSE_BASE_URL = os.getenv('LANGFUSE_BASE_URL', 'http://localhost:3000')
@@ -211,8 +227,10 @@ def validate_required_settings(
         missing.append('API_ID')
     if not API_HASH:
         missing.append('API_HASH')
-    if require_mistral and not MISTRAL_API_KEY:
-        missing.append('MISTRAL_API_KEY')
+    if require_mistral and not (MISTRAL_API_KEY or router_enabled()):
+        missing.append(
+            'MISTRAL_API_KEY or Cloudflare credentials or GEMINI_API_KEY or OPENROUTER_API_KEY'
+        )
     if require_google_sheets and not GOOGLE_SHEET_URL:
         missing.append('GOOGLE_SHEET_URL')
     if TELEGRAM_NOTIFY_ENABLED and not TELEGRAM_NOTIFY_TARGET:

@@ -1,7 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -56,6 +56,33 @@ def valid_payload(**overrides) -> dict:
     }
     payload.update(overrides)
     return payload
+
+
+def test_legacy_analysis_uses_router_when_new_provider_is_configured(
+    monkeypatch,
+) -> None:
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+
+    monkeypatch.setattr(config, 'router_enabled', lambda: True, raising=False)
+    routed = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps(valid_payload()))
+                )
+            ]
+        )
+    )
+    monkeypatch.setattr(ai_router, 'complete_chat', routed)
+    monkeypatch.setattr(
+        universal,
+        '_claim_daily_call',
+        lambda _limit: pytest.fail('Mistral quota must not apply'),
+    )
+    result = asyncio.run(mistral.analyze_text('Synthetic Go vacancy'))
+    assert result is not None and result.is_match
+    routed.assert_awaited_once()
 
 
 def test_valid_analysis_result_passes_and_normalizes() -> None:

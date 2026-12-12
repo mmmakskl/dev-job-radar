@@ -374,6 +374,34 @@ async def analyze_universal_text(text: str) -> UniversalDecision:
 
     catalog = CATALOG
     prompt = _catalog_prompt(catalog)
+    if config.router_enabled():
+        from tg_vacancy_bot.llm.ai_router import AIRouterError, complete_chat
+
+        try:
+            response = await complete_chat(
+                messages=[
+                    {'role': 'system', 'content': prompt},
+                    {'role': 'user', 'content': text},
+                ],
+                response_format=universal_response_format(
+                    SCHEMA_VERSION, PROMPT_VERSION
+                ),
+                temperature=config.MISTRAL_TEMPERATURE,
+            )
+        except AIRouterError as error:
+            raise AnalysisUnavailable(
+                str(error), retry_after_seconds=error.retry_after_seconds
+            ) from None
+        try:
+            return _validate(json.loads(response.choices[0].message.content or 'null'))
+        except (
+            InvalidAnalysisResultError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+        ):
+            raise AnalysisUnavailable('invalid_response') from None
     cooldown = mistral_cooldown_remaining()
     if cooldown > 0:
         raise AnalysisUnavailable(

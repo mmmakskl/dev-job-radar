@@ -1328,6 +1328,35 @@ def test_mistral_sdk_retries_disabled(monkeypatch):
     assert create.await_count == 1
 
 
+def test_legacy_premium_analysis_uses_router_when_configured(monkeypatch):
+    import json
+
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+    from tg_vacancy_bot.premium_search.analyzer import analyze_premium_text
+
+    monkeypatch.setattr(config, 'LEGACY_GO_ANALYSIS', True)
+    monkeypatch.setattr(config, 'router_enabled', lambda: True)
+    monkeypatch.setattr(
+        universal,
+        '_claim_daily_call',
+        lambda _limit: (_ for _ in ()).throw(AssertionError('Mistral quota used')),
+    )
+
+    async def routed(**kwargs):
+        assert kwargs['response_format']['type'] == 'json_object'
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps(decision_payload()))
+                )
+            ]
+        )
+
+    monkeypatch.setattr(ai_router, 'complete_chat', routed)
+    assert asyncio.run(analyze_premium_text('Hiring Golang')).status() == 'accepted'
+
+
 def test_legacy_premium_analysis_respects_shared_daily_quota(monkeypatch):
     from tg_vacancy_bot.llm import universal
     from tg_vacancy_bot.llm import mistral

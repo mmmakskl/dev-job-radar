@@ -1,6 +1,6 @@
 # Dev Job Radar
 
-Dev Job Radar collects job posts from Telegram, analyzes them with Mistral, and helps candidates find relevant vacancies. A Telegram bot and Mini App provide a personal feed; an admin panel manages sources and operations. Confirmed Go vacancies can also be exported to Google Sheets.
+Dev Job Radar collects job posts from Telegram, analyzes them with configured AI provider APIs, and helps candidates find relevant vacancies. A Telegram bot and Mini App provide a personal feed; an admin panel manages sources and operations. Confirmed Go vacancies can also be exported to Google Sheets.
 
 ## What it does
 
@@ -12,13 +12,13 @@ Dev Job Radar collects job posts from Telegram, analyzes them with Mistral, and 
 
 Google Sheets export is best effort: each export gets one application-level attempt. An export failure or uncertain response does not block the registry, publication, or candidate delivery; a remote write may have succeeded even if its response was lost. See the [architecture decision](docs/CANDIDATE_BOT_MULTIDIRECTION_PLAN.md) for the trade-offs.
 
-The project uses Python 3.12, Telethon, Mistral, SQLite, Google Sheets, and a Next.js frontend.
+The project uses Python 3.12, Telethon, Cloudflare Workers AI, Gemini, OpenRouter, SQLite, Google Sheets, and a Next.js frontend.
 
 ## Requirements
 
 - Python 3.12, `make`, and Node.js 22 for frontend development.
 - Telegram API credentials from [my.telegram.org](https://my.telegram.org/), and a Telegram account for the userbot.
-- A [Mistral API key](https://console.mistral.ai/).
+- An API key for [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/), [Gemini](https://ai.google.dev/gemini-api/docs/api-key), or [OpenRouter](https://openrouter.ai/settings/keys); legacy Mistral remains available.
 - A Google service account with the Sheets API enabled and editor access to the target spreadsheet.
 - Docker Engine and Compose for container deployment. A separate Telegram Bot API token is needed for Candidate Bot.
 
@@ -30,7 +30,9 @@ cd dev-job-radar
 make init
 ```
 
-`make init` creates a virtual environment, installs runtime and development dependencies, creates `.env` if missing, and prepares `data/`. Edit `.env` and set at least `API_ID`, `API_HASH`, `MISTRAL_API_KEY`, and `GOOGLE_SHEET_URL`. Place the Google service-account JSON at `credentials.json`, or set `GOOGLE_CREDENTIALS_PATH` to its location.
+`make init` creates a virtual environment, installs runtime and development dependencies, creates `.env` if missing, and prepares `data/`. Edit `.env` and set at least `API_ID`, `API_HASH`, one AI provider key, and `GOOGLE_SHEET_URL`. Cloudflare requires both `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Place the Google service-account JSON at `credentials.json`, or set `GOOGLE_CREDENTIALS_PATH` to its location.
+
+Set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY` in `.env` to enable automatic routing among configured providers. The router uses an explicit free-model allowlist, keeps quota cooldowns in `DATA_DIR/admin/ai-router-state.json`, and logs safe switch reasons. Cloudflare Workers Free includes [10,000 neurons per day](https://developers.cloudflare.com/workers-ai/platform/pricing/) shared by all models; it has no fixed request count. A paid Cloudflare plan can bill usage beyond that allocation, so use the Free plan if you require a hard free ceiling. Gemini and OpenRouter quotas depend on the account. With none of these keys, the existing Mistral path remains active.
 
 Set `MISTRAL_MODEL` in `.env` to select the vacancy analysis model (for example, `ministral-3b-latest`). It takes precedence over the model saved in the admin panel after the process restarts. The model must be available to your Mistral API key; changing it does not raise the provider's rate limit or the app's `MISTRAL_DAILY_LIMIT`.
 
@@ -81,7 +83,7 @@ Operators can inspect a batch with `PYTHONPATH=src python scripts/prune_registry
 | Purpose | Variables |
 | --- | --- |
 | Telegram userbot | `API_ID`, `API_HASH`, `SESSION_NAME` |
-| Analysis and export | `MISTRAL_API_KEY`, `MISTRAL_MODEL`, `MISTRAL_DAILY_LIMIT`, `LANGFUSE_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_CAPTURE_CONTENT`, `GOOGLE_SHEET_URL`, `GOOGLE_CREDENTIALS_PATH` |
+| Analysis and export | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY` (legacy), `MISTRAL_MODEL`, `MISTRAL_DAILY_LIMIT`, `LANGFUSE_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_CAPTURE_CONTENT`, `GOOGLE_SHEET_URL`, `GOOGLE_CREDENTIALS_PATH` |
 | Candidate Bot | `CANDIDATE_BOT_ENABLED`, `CANDIDATE_BOT_TOKEN`, `CANDIDATE_BOT_CHANNEL`, `CANDIDATE_BOT_ALLOWED_USER_IDS`, `CANDIDATE_PROFILE_DELIVERY_ENABLED` |
 | Web access | `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, `ADMIN_ALLOWED_HOSTS`, `ADMIN_COOKIE_SECURE`, `CANDIDATE_MINIAPP_URL` |
 | Optional search | `CANDIDATE_CATALOG_SEARCH_ENABLED`, `PREMIUM_GLOBAL_SEARCH_ENABLED`, `THREADS_ENABLED` |

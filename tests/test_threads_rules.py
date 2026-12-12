@@ -114,6 +114,37 @@ def test_llm_classification_uses_existing_client(monkeypatch):
     )
 
 
+def test_llm_classification_uses_router_when_configured(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+    from tg_vacancy_bot.threads.rules import classify_text
+
+    monkeypatch.setattr(config, 'router_enabled', lambda: True)
+    monkeypatch.setattr(
+        universal,
+        '_claim_daily_call',
+        lambda _limit: (_ for _ in ()).throw(AssertionError('Mistral quota used')),
+    )
+
+    async def routed(**kwargs):
+        assert kwargs['response_format']['type'] == 'json_object'
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"is_job": true, "confidence": 0.85, "language": "en"}'
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr(ai_router, 'complete_chat', routed)
+    assert asyncio.run(classify_text('ambiguous engineer post')).is_job is True
+
+
 def test_llm_error_is_sanitized(monkeypatch):
     import asyncio
     from tg_vacancy_bot.llm import mistral

@@ -44,6 +44,35 @@ async def analyze_text(vacancy_text: str) -> VacancyAnalysis | None:
     Returns:
         Проверенная VacancyAnalysis или None в случае ошибки.
     """
+    if config.router_enabled():
+        from tg_vacancy_bot.llm.ai_router import AIRouterError, complete_chat
+        from tg_vacancy_bot.llm.universal import AnalysisUnavailable
+
+        try:
+            response = await complete_chat(
+                messages=[
+                    {"role": "system", "content": config.MISTRAL_SYSTEM_PROMPT},
+                    {"role": "user", "content": vacancy_text},
+                ],
+                response_format=legacy_response_format(),
+                temperature=config.MISTRAL_TEMPERATURE,
+            )
+            return validate_analysis_result(
+                json.loads(response.choices[0].message.content or 'null')
+            )
+        except AIRouterError as error:
+            raise AnalysisUnavailable(
+                str(error), retry_after_seconds=error.retry_after_seconds
+            ) from None
+        except (
+            InvalidAnalysisResultError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+        ):
+            raise AnalysisUnavailable('invalid_response') from None
+
     max_attempts = config.MISTRAL_MAX_ATTEMPTS
     for attempt in range(max_attempts):
         from tg_vacancy_bot.llm.universal import _claim_daily_call

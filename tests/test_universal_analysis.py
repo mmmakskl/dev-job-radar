@@ -175,6 +175,53 @@ def test_universal_analyzer_uses_one_sdk_attempt(monkeypatch, tmp_path):
     )
 
 
+def test_universal_analyzer_uses_free_router_when_configured(monkeypatch):
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+
+    monkeypatch.setattr(config, 'router_enabled', lambda: True, raising=False)
+    routed = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content=json.dumps(_payload())))
+            ]
+        )
+    )
+    monkeypatch.setattr(ai_router, 'complete_chat', routed)
+    monkeypatch.setattr(
+        universal,
+        '_claim_daily_call',
+        lambda _limit: pytest.fail('Mistral quota is not used for free providers'),
+    )
+
+    result = asyncio.run(universal.analyze_universal_text('Synthetic vacancy'))
+
+    assert result.analysis.is_match is True
+    routed.assert_awaited_once()
+    assert routed.await_args.kwargs['response_format'] == universal_response_format(
+        SCHEMA_VERSION, PROMPT_VERSION
+    )
+
+
+def test_router_exhaustion_keeps_analysis_incomplete(monkeypatch):
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+
+    monkeypatch.setattr(config, 'router_enabled', lambda: True, raising=False)
+    monkeypatch.setattr(
+        ai_router,
+        'complete_chat',
+        AsyncMock(
+            side_effect=ai_router.AIRouterError(
+                'all_models_limited', retry_after_seconds=120
+            )
+        ),
+    )
+    with pytest.raises(universal.AnalysisUnavailable) as error:
+        asyncio.run(universal.analyze_universal_text('Synthetic vacancy'))
+    assert error.value.retry_after_seconds == 120
+
+
 def test_universal_analyzer_retries_transient_api_error(monkeypatch, tmp_path):
     from tg_vacancy_bot.llm import mistral
     from tg_vacancy_bot.llm import universal

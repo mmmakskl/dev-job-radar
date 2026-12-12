@@ -182,7 +182,9 @@ async def analyze_premium_text(text: str) -> PremiumAnalysis:
     from tg_vacancy_bot.llm.mistral import _get_client
     from tg_vacancy_bot.llm.universal import AnalysisUnavailable, _claim_daily_call
 
-    if not _claim_daily_call(config.MISTRAL_DAILY_LIMIT):
+    if not config.router_enabled() and not _claim_daily_call(
+        config.MISTRAL_DAILY_LIMIT
+    ):
         raise AnalysisUnavailable('daily_limit')
 
     example = {key: None for key in sorted(EXPECTED_FIELDS)}
@@ -212,20 +214,35 @@ async def analyze_premium_text(text: str) -> PremiumAnalysis:
             )
         )
     )
-    response = (
-        await _get_client()
-        .with_options(max_retries=0)
-        .chat.completions.create(
-            model=config.MISTRAL_MODEL,
-            messages=[
-                {'role': 'system', 'content': prompt},
-                {'role': 'user', 'content': text},
-            ],
-            response_format={'type': 'json_object'},
-            temperature=config.MISTRAL_TEMPERATURE,
-            extra_headers={},
+    messages = [
+        {'role': 'system', 'content': prompt},
+        {'role': 'user', 'content': text},
+    ]
+    if config.router_enabled():
+        from tg_vacancy_bot.llm.ai_router import AIRouterError, complete_chat
+
+        try:
+            response = await complete_chat(
+                messages=messages,
+                response_format={'type': 'json_object'},
+                temperature=config.MISTRAL_TEMPERATURE,
+            )
+        except AIRouterError as error:
+            raise AnalysisUnavailable(
+                str(error), retry_after_seconds=error.retry_after_seconds
+            ) from None
+    else:
+        response = (
+            await _get_client()
+            .with_options(max_retries=0)
+            .chat.completions.create(
+                model=config.MISTRAL_MODEL,
+                messages=messages,
+                response_format={'type': 'json_object'},
+                temperature=config.MISTRAL_TEMPERATURE,
+                extra_headers={},
+            )
         )
-    )
     return parse_premium_analysis(
         json.loads(response.choices[0].message.content or 'null')
     )
