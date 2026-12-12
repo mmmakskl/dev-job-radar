@@ -7,7 +7,7 @@ import pytest
 
 from tg_vacancy_bot import config
 from tg_vacancy_bot.llm import ai_router
-from tg_vacancy_bot.llm.ai_router import AIModel, AIRouter, AIRouterError
+from tg_vacancy_bot.llm.ai_router import AIModel, AIRouter, AIRouterError, FREE_MODELS
 
 
 class APIError(Exception):
@@ -20,7 +20,7 @@ class APIError(Exception):
 MODELS = (
     AIModel("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", 1000, 5, 5),
     AIModel("gemini", "gemini-3.5-flash-lite", 500, 4, 4),
-    AIModel("openrouter", "openai/gpt-oss-20b:free", 50, 3, 3),
+    AIModel("openrouter", "meta/muse-ember-1.1:free", 50, 3, 3),
 )
 
 
@@ -32,6 +32,12 @@ def run(router):
             temperature=0.1,
         )
     )
+
+
+def test_openrouter_allowlist_uses_verified_free_model():
+    assert [item.model for item in FREE_MODELS if item.provider == 'openrouter'] == [
+        'meta/muse-ember-1.1:free'
+    ]
 
 
 def test_confirmed_daily_quota_switches_once_and_survives_restart(tmp_path):
@@ -185,7 +191,7 @@ def test_openrouter_body_confirms_rate_limit(tmp_path):
         return "ok", {}
 
     models = (
-        AIModel("openrouter", "openai/gpt-oss-20b:free", 50, 5, 5),
+        AIModel("openrouter", "meta/muse-ember-1.1:free", 50, 5, 5),
         MODELS[1],
     )
     assert run(AIRouter(models, request, tmp_path / "state")) == "ok"

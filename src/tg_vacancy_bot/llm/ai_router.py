@@ -52,7 +52,7 @@ class AIModel:
 FREE_MODELS = (
     AIModel("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", 1000, 5, 5),
     AIModel("gemini", "gemini-3.5-flash-lite", 500, 4, 4),
-    AIModel("openrouter", "openai/gpt-oss-20b:free", 50, 3, 3),
+    AIModel("openrouter", "meta/muse-ember-1.1:free", 50, 3, 3),
 )
 _BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
