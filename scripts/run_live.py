@@ -32,6 +32,7 @@ from tg_vacancy_bot.channel_sync import fetch_folder_channels
 from tg_vacancy_bot.admin.telemetry import TelemetryStore
 from tg_vacancy_bot.llm.universal import (
     analyze_ingestion_text,
+    go_projection_accepted,
     mistral_cooldown_remaining,
 )
 from tg_vacancy_bot.logging_config import configure_logging
@@ -393,11 +394,23 @@ async def ensure_delivery_complete(
     registry = getattr(replay_processor, 'registry', None)
     if registry is None:
         return
+    vacancy_id = build_vacancy_id(post_link)
     state = await asyncio.to_thread(
         registry.candidates.channel_delivery_state,
-        build_vacancy_id(post_link),
+        vacancy_id,
     )
-    if state == 'sending' or (publication_expected and state == 'pending'):
+    if state == 'sending':
+        raise ProcessingIncomplete('delivery_incomplete')
+    if state == 'pending' and publication_expected:
+        lookup = getattr(registry, 'get', None)
+        if callable(lookup):
+            stored = await asyncio.to_thread(lookup, vacancy_id)
+            if (
+                stored is not None
+                and stored.decision is not None
+                and not go_projection_accepted(stored.decision)
+            ):
+                return
         raise ProcessingIncomplete('delivery_incomplete')
 
 

@@ -560,6 +560,45 @@ def test_skipped_post_pending_delivery_does_not_block_recovery(tmp_path, monkeyp
     )
 
 
+def test_saved_non_go_post_with_pending_channel_state_does_not_block_replay(
+    tmp_path, monkeypatch
+):
+    live = _live_module(tmp_path, monkeypatch)
+    candidates = SimpleNamespace(channel_delivery_state=lambda vacancy_id: 'pending')
+    registry = SimpleNamespace(
+        candidates=candidates,
+        get=lambda vacancy_id: SimpleNamespace(decision=object()),
+    )
+    replay_processor = SimpleNamespace(registry=registry)
+    monkeypatch.setattr(
+        live, 'go_projection_accepted', lambda decision: False, raising=False
+    )
+    asyncio.run(
+        live.ensure_delivery_complete(
+            replay_processor, 'https://t.me/jobs/1', publication_expected=True
+        )
+    )
+
+
+def test_saved_go_post_with_pending_channel_state_still_blocks_replay(
+    tmp_path, monkeypatch
+):
+    live = _live_module(tmp_path, monkeypatch)
+    candidates = SimpleNamespace(channel_delivery_state=lambda vacancy_id: 'pending')
+    registry = SimpleNamespace(
+        candidates=candidates,
+        get=lambda vacancy_id: SimpleNamespace(decision=object()),
+    )
+    replay_processor = SimpleNamespace(registry=registry)
+    monkeypatch.setattr(live, 'go_projection_accepted', lambda decision: True)
+    with pytest.raises(Exception, match='delivery_incomplete'):
+        asyncio.run(
+            live.ensure_delivery_complete(
+                replay_processor, 'https://t.me/jobs/1', publication_expected=True
+            )
+        )
+
+
 def test_confirmed_pending_delivery_keeps_hold(tmp_path, monkeypatch):
     live = _live_module(tmp_path, monkeypatch)
     candidates = SimpleNamespace(channel_delivery_state=lambda vacancy_id: 'pending')
