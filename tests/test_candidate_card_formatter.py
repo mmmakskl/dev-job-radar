@@ -75,16 +75,44 @@ def check_html(text: str) -> TelegramHTML:
 def test_actual_card_example() -> None:
     text = format_card(card(), now=NOW)
     assert text == (
-        "<b>Senior Go Developer — Acme</b>\n"
-        "📍 Москва · Remote\n"
+        "💼 <b>Senior Go Developer — Acme</b>\n"
         "🎓 Senior\n"
-        "🛠 Go · PostgreSQL · Kubernetes\n"
+        "🌍 Remote\n"
+        "📍 Москва\n"
+        "🎯 Профиль поиска: Go backend, Platform\n\n"
+        "📌 <b>Главное:</b>\n"
         "Разработка backend-сервисов и API.\n"
-        "🎯 Профили: Go backend, Platform\n"
+        "\n📝 <b>Подробнее:</b>\n"
+        "Полный текст недоступен. Проверьте источник вакансии.\n"
         "🕒 Опубликовано 2 часа назад · 04.10.2026 10:15 (UTC+03:00)\n"
         '<a href="https://example.com/apply">Откликнуться ↗</a>'
     )
     check_html(text)
+
+
+def test_requested_card_sections_include_source_and_explicit_unknown_grade() -> None:
+    analysis = replace(
+        card().analysis,
+        title='Software Developer, DevEx (Stateful Systems)',
+        grade_from=NOT_SPECIFIED,
+        grade_to=NOT_SPECIFIED,
+        work_format='Remote',
+        city=NOT_SPECIFIED,
+        country=NOT_SPECIFIED,
+        hiring_geography='Только Великобритания и Северная Македония',
+        summary='Ищут разработчика внутренних инструментов.',
+    )
+    text = format_card(
+        card(analysis=analysis, raw_text='What You Will Do\nBuild internal tooling.'),
+        now=NOW,
+    )
+    assert text.startswith('💼 <b>Software Developer, DevEx (Stateful Systems)')
+    assert '⚠️ Грейд не указан' in text
+    assert '🌍 Remote' in text
+    assert '📍 Только Великобритания и Северная Македония' in text
+    assert '📌 <b>Главное:</b>\nИщут разработчика внутренних инструментов.' in text
+    assert '📝 <b>Подробнее:</b>\nWhat You Will Do\nBuild internal tooling.' in text
+    assert check_html(text)
 
 
 @pytest.mark.parametrize(
@@ -207,9 +235,10 @@ def test_unknown_fields_omitted_and_title_falls_back() -> None:
     text = format_card(
         card(analysis=analysis, post_link=None, matched_profiles=()), now=NOW
     )
-    assert text.startswith("<b>Вакансия</b>\nНе указано: формат, география")
-    assert "Краткое описание отсутствует" in text
-    assert "Краткое описание отсутствует" in text
+    assert text.startswith(
+        "💼 <b>Вакансия</b>\n⚠️ Грейд не указан\nНе указано: формат, география"
+    )
+    assert "Краткое описание не указано" in text
 
 
 def test_required_stack_first_six_unique_and_profiles_deduplicated() -> None:
@@ -225,7 +254,7 @@ def test_required_stack_first_six_unique_and_profiles_deduplicated() -> None:
         MatchedProfile("p2", "Platform"),
     )
     text = format_card(card(analysis=analysis, matched_profiles=profiles), now=NOW)
-    assert "🛠 Go · PostgreSQL · Redis · Kubernetes · Kafka · Docker\n" in text
+    assert "🎯 Профиль поиска: Go backend, Platform" in text
     assert "Linux" not in text
     assert text.count("Go backend") == 1 and text.count("Platform") == 1
     assert "Old name" not in text
@@ -309,7 +338,7 @@ def test_extreme_unicode_and_entities_fit_and_summary_has_240_characters() -> No
     )
     check_html(text)
     summary = next(line for line in text.splitlines() if line.startswith("😀"))
-    assert len(unescape(summary)) == 240
+    assert len(unescape(summary)) <= 400
     assert unescape(summary).endswith("…")
 
 

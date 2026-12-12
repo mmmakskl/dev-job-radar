@@ -10,7 +10,7 @@ from html import escape
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tg_vacancy_bot.models import NOT_SPECIFIED, VacancyAnalysis, normalize_stack
+from tg_vacancy_bot.models import NOT_SPECIFIED, VacancyAnalysis
 
 MAX_MESSAGE_UNITS = 3500
 _UTC = datetime_timezone.utc
@@ -31,6 +31,7 @@ class CardInput:
     published_at: datetime | str | None
     post_link: str | None
     matched_profiles: tuple[MatchedProfile, ...]
+    raw_text: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "matched_profiles", tuple(self.matched_profiles))
@@ -211,21 +212,32 @@ def format_card(
     """Render one card, with source publication time and at most 3500 UTF-16 units."""
     current, zone = _aware(now, "now"), _zone(timezone)
     analysis = card.analysis
-    lines = [_heading(card, 300, 200)]
-    location = list(
+    lines = ['💼 ' + _heading(card, 300, 200)]
+    grades = list(
+        dict.fromkeys(
+            value
+            for value in (_known(analysis.grade_from), _known(analysis.grade_to))
+            if value
+        )
+    )
+    lines.append(
+        '🎓 ' + _plain('–'.join(grades), budget=100) if grades else '⚠️ Грейд не указан'
+    )
+    if _known(analysis.work_format):
+        lines.append('🌍 ' + _plain(_known(analysis.work_format), budget=120))
+    geography = list(
         dict.fromkeys(
             value
             for value in (
                 _known(analysis.city),
                 _known(analysis.country),
                 _known(analysis.hiring_geography),
-                _known(analysis.work_format),
             )
             if value
         )
     )
-    if location:
-        lines.append("📍 " + _plain(" · ".join(location), budget=300))
+    if geography:
+        lines.append('📍 ' + _plain(' · '.join(geography), budget=300))
     unknown = []
     if not _known(analysis.work_format):
         unknown.append('формат')
@@ -238,32 +250,25 @@ def format_card(
         unknown.append('язык вакансии')
     if unknown:
         lines.append('Не указано: ' + ', '.join(unknown))
-    grades = list(
-        dict.fromkeys(
-            value
-            for value in (_known(analysis.grade_from), _known(analysis.grade_to))
-            if value
-        )
-    )
-    if grades:
-        lines.append("🎓 " + _plain("–".join(grades), budget=100))
-    stack = normalize_stack(
-        [
-            value
-            for value in analysis.required_stack + analysis.preferred_stack
-            if _known(value)
-        ]
-    )[:6]
-    if stack:
-        lines.append("🛠 " + _plain(" · ".join(stack), budget=360))
-    summary = _known(analysis.summary)
-    if summary:
-        lines.append(_plain(summary, budget=500, chars=240))
-    else:
-        lines.append('Краткое описание отсутствует; проверьте полный текст источника.')
     profiles = _profile_names(card.matched_profiles)
     if profiles:
-        lines.append("🎯 Профили: " + _plain(profiles, budget=650))
+        lines.append("🎯 Профиль поиска: " + _plain(profiles, budget=650))
+    summary = _known(analysis.summary)
+    lines.append('')
+    lines.append('📌 <b>Главное:</b>')
+    lines.append(
+        _plain(summary, budget=750) if summary else 'Краткое описание не указано.'
+    )
+    lines.append('')
+    lines.append('📝 <b>Подробнее:</b>')
+    source = (card.raw_text or '').strip()
+    # Reserve room for the publication stamp and an intact application link.
+    budget = max(0, MAX_MESSAGE_UNITS - _units('\n'.join(lines)) - 1100)
+    lines.append(
+        _plain(source, budget=budget)
+        if source and budget > 1
+        else 'Полный текст недоступен. Проверьте источник вакансии.'
+    )
     lines.append("🕒 " + escape(_publication(card.published_at, current, zone)))
     text = "\n".join(lines)
     link = _link(card, min(1000, MAX_MESSAGE_UNITS - _units(text) - 1))

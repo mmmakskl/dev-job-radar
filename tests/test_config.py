@@ -3,6 +3,19 @@ import pytest
 from tg_vacancy_bot import config
 
 
+def test_mistral_model_env_overrides_managed_setting() -> None:
+    assert (
+        config.resolve_mistral_model('ministral-8b-2512', 'ministral-3b-2512')
+        == 'ministral-8b-2512'
+    )
+
+
+def test_mistral_model_uses_managed_setting_when_env_absent() -> None:
+    assert (
+        config.resolve_mistral_model(None, 'ministral-3b-2512') == 'ministral-3b-2512'
+    )
+
+
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
 def test_parse_bool_env_accepts_enabled_values(value: str) -> None:
     assert config.parse_bool_env(value) is True

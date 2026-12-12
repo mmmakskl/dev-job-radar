@@ -35,6 +35,7 @@ def personal_card(match) -> CardInput:
         match.published_at,
         match.post_link,
         tuple(MatchedProfile(p.profile_id, p.name) for p in match.matched_profiles),
+        match.raw_text,
     )
 
 

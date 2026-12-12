@@ -87,6 +87,7 @@ class RegistryMatch:
     matched_profiles: tuple[CandidateProfile, ...]
     callback_key: str
     sort_at: str | None = None
+    raw_text: str | None = None
 
 
 class VacancyRegistry:
@@ -766,6 +767,7 @@ class VacancyRegistry:
                     (profile,),
                     row['callback_key'] or callback_key_for(row['vacancy_id']),
                     row['feed_sort_at'],
+                    row['raw_text'],
                 )
             )
         return result
@@ -928,6 +930,7 @@ class VacancyRegistry:
                     (profile,),
                     row['callback_key'] or callback_key_for(row['vacancy_id']),
                     row['feed_sort_at'],
+                    row['raw_text'],
                 )
             )
         return matches, total, has_more

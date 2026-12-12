@@ -23,6 +23,11 @@ def parse_bool_env(value: str | None) -> bool:
     return value.strip().casefold() in {"1", "true", "yes", "on"} if value else False
 
 
+def resolve_mistral_model(env_model: str | None, managed_model: str | None) -> str:
+    """Prefer an explicit deployment model over saved panel settings."""
+    return (env_model or '').strip() or managed_model or 'ministral-3b-2512'
+
+
 def parse_telegram_target(value: str | None) -> str | int:
     """Преобразует числовой Telegram ID из env в int."""
     target = (value or '').strip()
@@ -170,7 +175,9 @@ VACANCY_GROUPS_DB_PATH = resolve_vacancy_groups_db_path(
 )
 
 # Mistral behaviour is non-secret and may be changed through the panel.
-MISTRAL_MODEL = _MANAGED.mistral.model if _MANAGED else 'ministral-3b-2512'
+MISTRAL_MODEL = resolve_mistral_model(
+    os.getenv('MISTRAL_MODEL'), _MANAGED.mistral.model if _MANAGED else None
+)
 MISTRAL_TEMPERATURE = _MANAGED.mistral.temperature if _MANAGED else 0.1
 MISTRAL_MAX_ATTEMPTS = _MANAGED.mistral.max_attempts if _MANAGED else 2
 MISTRAL_SYSTEM_PROMPT = build_system_prompt(
