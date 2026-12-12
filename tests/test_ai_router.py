@@ -288,3 +288,4 @@ def test_cloudflare_uses_account_endpoint_and_schema(monkeypatch):
     assert captured["client"]["base_url"].endswith("/accounts/account/ai/v1")
     assert captured["request"]["model"] == MODELS[0].model
     assert captured["request"]["response_format"]["json_schema"] == {"type": "object"}
+    assert captured["request"]["max_tokens"] == 2048

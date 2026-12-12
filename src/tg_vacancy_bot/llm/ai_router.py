@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 MAX_COOLDOWN = 24 * 60 * 60
 SHORT_WAIT = 10
 TRANSIENT_ATTEMPTS = 3
+CLOUDFLARE_MAX_OUTPUT_TOKENS = 2048
 _DURATION = re.compile(
     r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$"
 )
@@ -370,6 +371,10 @@ async def _send(model: AIModel, **kwargs) -> tuple[object, Mapping[str, str]]:
         client = AsyncOpenAI(api_key=keys[model.provider], base_url=base_url)
         _clients[model.provider] = client
     options = dict(kwargs)
+    if model.provider == "cloudflare":
+        # This model defaults to 256 output tokens, which truncates the
+        # structured vacancy decision before its closing JSON fields.
+        options.setdefault("max_tokens", CLOUDFLARE_MAX_OUTPUT_TOKENS)
     if (
         model.provider == "cloudflare"
         and options.get("response_format", {}).get("type") == "json_schema"
