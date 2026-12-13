@@ -118,7 +118,7 @@ queue_overflow_event = asyncio.Event()
 BACKFILL_REQUIRED_NAME = 'live-backfill-required'
 LIVE_GUARD_NAME = 'live-active-guard'
 REPLAY_MESSAGE_TIMEOUT_SECONDS = 30
-REPLAY_TOTAL_DEADLINE_SECONDS = 3600
+REPLAY_TOTAL_DEADLINE_SECONDS = 21600
 first_received_at = datetime.now(timezone.utc)
 queue_dropped = 0
 recovery_mode = False
@@ -1428,7 +1428,11 @@ if __name__ == '__main__':
     parser.add_argument(
         '--replay-deadline-seconds',
         type=int,
-        default=int(os.getenv('LIVE_REPLAY_DEADLINE_SECONDS', '3600')),
+        default=int(
+            os.getenv(
+                'LIVE_REPLAY_DEADLINE_SECONDS', str(REPLAY_TOTAL_DEADLINE_SECONDS)
+            )
+        ),
     )
     arguments = parser.parse_args()
     recover = recovery_requested(arguments.recover_overflow)
