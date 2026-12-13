@@ -13,9 +13,10 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable, Mapping
+from zoneinfo import ZoneInfo
 
 from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
 
@@ -54,6 +55,7 @@ class AIModel:
 FREE_MODELS = (
     AIModel("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", 1000, 5, 5),
     AIModel("gemini", "gemini-3.5-flash-lite", 500, 4, 4),
+    AIModel("gemini", "gemini-3.1-flash-lite", 500, 3, 4),
     AIModel("openrouter", "meta/muse-ember-1.1:free", 50, 3, 3),
 )
 _BASE_URLS = {
@@ -116,11 +118,20 @@ def _error_details(
         getattr(response, "headers", None) or getattr(error, "headers", None) or {}
     )
     body: dict = {}
+    payload_text = ""
     if response is not None:
         try:
             decoded = response.json()
             if isinstance(decoded, dict):
                 body = decoded
+                payload_text = json.dumps(decoded).casefold()
+            elif isinstance(decoded, list) and decoded:
+                first = decoded[0]
+                if isinstance(first, dict):
+                    body = first
+                elif isinstance(first, str):
+                    body = {"error": {"message": first}}
+                payload_text = json.dumps(decoded).casefold()
         except (TypeError, ValueError, AttributeError):
             pass
     nested = body.get("error")
@@ -129,6 +140,13 @@ def _error_details(
     details = nested if isinstance(nested, dict) else body
     code = str(details.get("code") or details.get("status") or "").casefold()
     message = str(details.get("message", "")).casefold()
+    if (
+        status == 429
+        and "free tier" in payload_text
+        and "quota" in payload_text
+        and ("per day" in payload_text or "requests per day" in payload_text)
+    ):
+        code = "daily_quota"
     # Workers AI has returned 4006 for both daily quota and temporary
     # capacity. The code alone must never decide whether to switch models.
     if code == "4006":
@@ -166,6 +184,12 @@ def _error_details(
                     break
     if code == "3036":
         retry = max(retry or 0, 86400 - now % 86400)
+    if code == "daily_quota":
+        pacific = datetime.fromtimestamp(now, ZoneInfo("America/Los_Angeles"))
+        next_midnight = (pacific + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        retry = max(retry or 0, next_midnight.timestamp() - now)
     return status, code, headers, retry
 
 

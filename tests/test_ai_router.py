@@ -161,6 +161,48 @@ def test_gemini_short_limit_without_header_waits_before_switch(tmp_path):
     assert delays == [60]
 
 
+def test_gemini_daily_quota_list_blocks_until_pacific_reset(tmp_path):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 13, 11, tzinfo=timezone.utc).timestamp()
+    calls = []
+
+    async def request(model, **_kwargs):
+        calls.append(model.model)
+        if model.model == 'gemini-3.5-flash-lite':
+            raise APIError(
+                429,
+                body=[
+                    {
+                        'error': {
+                            'message': 'Free tier quota exceeded: requests per day, limit: 500'
+                        }
+                    }
+                ],
+            )
+        return 'ok', {}
+
+    models = (
+        MODELS[1],
+        AIModel('gemini', 'gemini-3.1-flash-lite', 500, 3, 4),
+        MODELS[2],
+    )
+
+    async def sleep(_seconds):
+        pass
+
+    router = AIRouter(models, request, tmp_path / 'state', now=lambda: now, sleep=sleep)
+    assert run(router) == 'ok'
+    assert calls == ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+    assert router._state()[models[0].key]['blocked_until'] - now >= 20 * 3600
+
+
+def test_verified_gemini_fallback_is_in_free_allowlist():
+    assert 'gemini-3.1-flash-lite' in [
+        model.model for model in FREE_MODELS if model.provider == 'gemini'
+    ]
+
+
 @pytest.mark.parametrize("error", [TimeoutError(), APIError(503)])
 def test_transient_error_retries_same_model_without_switch(tmp_path, error):
     calls = []
