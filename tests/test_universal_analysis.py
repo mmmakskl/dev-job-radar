@@ -85,6 +85,31 @@ def test_universal_contract_rejects_unknown_catalog_role():
         _validate(payload)
 
 
+def test_universal_contract_canonicalizes_unique_catalog_role_path():
+    payload = _payload()
+    payload['classifications'][0]['direction_id'] = 'wrong_direction'
+    payload['classifications'][0]['specialization_id'] = 'wrong_specialization'
+
+    result = _validate(payload)
+
+    assert result.classifications[0]['direction_id'] == 'development'
+    assert result.classifications[0]['specialization_id'] == 'backend'
+
+
+def test_universal_contract_rejects_duplicate_after_role_path_correction():
+    payload = _payload()
+    payload['classifications'].append(
+        {
+            **payload['classifications'][0],
+            'direction_id': 'wrong_direction',
+            'specialization_id': 'wrong_specialization',
+        }
+    )
+
+    with pytest.raises(ValueError, match='unknown_or_duplicate_role'):
+        _validate(payload)
+
+
 def test_universal_contract_rejects_object_primary_roles():
     payload = _payload()
     payload['analysis']['primary_roles'] = [{'role_id': 'backend_developer'}]
@@ -220,6 +245,64 @@ def test_router_exhaustion_keeps_analysis_incomplete(monkeypatch):
     with pytest.raises(universal.AnalysisUnavailable) as error:
         asyncio.run(universal.analyze_universal_text('Synthetic vacancy'))
     assert error.value.retry_after_seconds == 120
+
+
+def test_router_retries_one_invalid_decision_with_same_input(monkeypatch):
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+
+    monkeypatch.setattr(config, 'router_enabled', lambda: True, raising=False)
+    invalid = _payload()
+    invalid['classifications'][0]['role_id'] = 'unknown_role'
+    routed = AsyncMock(
+        side_effect=[
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps(invalid))
+                    )
+                ]
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps(_payload()))
+                    )
+                ]
+            ),
+        ]
+    )
+    monkeypatch.setattr(ai_router, 'complete_chat', routed)
+
+    result = asyncio.run(universal.analyze_universal_text('Synthetic vacancy'))
+
+    assert result.analysis.is_match is True
+    assert routed.await_count == 2
+    assert (
+        routed.await_args_list[0].kwargs['messages'][1]
+        == routed.await_args_list[1].kwargs['messages'][1]
+    )
+    assert (
+        'exact catalog role'
+        in routed.await_args_list[1].kwargs['messages'][0]['content']
+    )
+
+
+def test_router_stops_after_two_invalid_decisions(monkeypatch):
+    from tg_vacancy_bot import config
+    from tg_vacancy_bot.llm import ai_router, universal
+
+    monkeypatch.setattr(config, 'router_enabled', lambda: True, raising=False)
+    routed = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='not json'))]
+        )
+    )
+    monkeypatch.setattr(ai_router, 'complete_chat', routed)
+
+    with pytest.raises(universal.AnalysisUnavailable, match='invalid_response'):
+        asyncio.run(universal.analyze_universal_text('Synthetic vacancy'))
+    assert routed.await_count == 2
 
 
 def test_universal_analyzer_retries_transient_api_error(monkeypatch, tmp_path):

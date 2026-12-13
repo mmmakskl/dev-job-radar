@@ -311,7 +311,13 @@ def _validate(payload: object, *, historical: bool = False) -> UniversalDecision
     classifications = payload["classifications"]
     if not isinstance(classifications, list):
         raise InvalidAnalysisResultError("invalid_classifications")
+    # The current catalog has a unique path for every role ID. Correct only
+    # that path; unknown IDs and duplicate roles still fail closed.
+    canonical_roles = {path[2]: path for path in roles} if not historical else {}
+    if len(canonical_roles) != len(roles):
+        canonical_roles = {}
     seen = set()
+    normalized_classifications = []
     for item in classifications:
         if not isinstance(item, dict) or set(item) != {
             "direction_id",
@@ -321,11 +327,22 @@ def _validate(payload: object, *, historical: bool = False) -> UniversalDecision
         }:
             raise InvalidAnalysisResultError("invalid_classification")
         role_key = (item["direction_id"], item["specialization_id"], item["role_id"])
+        if role_key not in roles and isinstance(item["role_id"], str):
+            canonical = canonical_roles.get(item["role_id"])
+            if canonical is not None:
+                role_key = canonical
+                item = {
+                    **item,
+                    'direction_id': canonical[0],
+                    'specialization_id': canonical[1],
+                }
         if role_key not in roles or role_key in seen:
             raise InvalidAnalysisResultError("unknown_or_duplicate_role")
         if type(item["confidence"]) is not int or not 0 <= item["confidence"] <= 100:
             raise InvalidAnalysisResultError("invalid_classification_confidence")
         seen.add(role_key)
+        normalized_classifications.append(item)
+    classifications = normalized_classifications
     if historical and version in {OLDER_PROMPT_VERSION, PREVIOUS_PROMPT_VERSION}:
         # An established AI Engineer path moved directions; this does not infer
         # the new Applied AI role from an older decision.
@@ -377,31 +394,44 @@ async def analyze_universal_text(text: str) -> UniversalDecision:
     if config.router_enabled():
         from tg_vacancy_bot.llm.ai_router import AIRouterError, complete_chat
 
-        try:
-            response = await complete_chat(
-                messages=[
-                    {'role': 'system', 'content': prompt},
+        messages = [
+            {'role': 'system', 'content': prompt},
+            {'role': 'user', 'content': text},
+        ]
+        response_format = universal_response_format(SCHEMA_VERSION, PROMPT_VERSION)
+        for attempt in range(2):
+            try:
+                response = await complete_chat(
+                    messages=messages,
+                    response_format=response_format,
+                    temperature=config.MISTRAL_TEMPERATURE,
+                )
+            except AIRouterError as error:
+                raise AnalysisUnavailable(
+                    str(error), retry_after_seconds=error.retry_after_seconds
+                ) from None
+            try:
+                return _validate(
+                    json.loads(response.choices[0].message.content or 'null')
+                )
+            except (
+                InvalidAnalysisResultError,
+                ValueError,
+                TypeError,
+                KeyError,
+                IndexError,
+            ):
+                if attempt:
+                    raise AnalysisUnavailable('invalid_response') from None
+                messages = [
+                    {
+                        'role': 'system',
+                        'content': prompt
+                        + '\nRegenerate a complete JSON response using only exact catalog role tuples. '
+                        'Do not repeat classifications; use an empty array when no exact catalog role matches.',
+                    },
                     {'role': 'user', 'content': text},
-                ],
-                response_format=universal_response_format(
-                    SCHEMA_VERSION, PROMPT_VERSION
-                ),
-                temperature=config.MISTRAL_TEMPERATURE,
-            )
-        except AIRouterError as error:
-            raise AnalysisUnavailable(
-                str(error), retry_after_seconds=error.retry_after_seconds
-            ) from None
-        try:
-            return _validate(json.loads(response.choices[0].message.content or 'null'))
-        except (
-            InvalidAnalysisResultError,
-            ValueError,
-            TypeError,
-            KeyError,
-            IndexError,
-        ):
-            raise AnalysisUnavailable('invalid_response') from None
+                ]
     cooldown = mistral_cooldown_remaining()
     if cooldown > 0:
         raise AnalysisUnavailable(
