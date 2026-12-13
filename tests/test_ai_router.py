@@ -161,6 +161,23 @@ def test_transient_error_retries_same_model_without_switch(tmp_path, error):
     assert delays == [0.5, 1.0]
 
 
+def test_exhausted_transient_retries_pause_replay_without_switch(tmp_path):
+    calls = []
+
+    async def request(model, **_kwargs):
+        calls.append(model.provider)
+        raise APIError(503)
+
+    async def sleep(_seconds):
+        pass
+
+    with pytest.raises(AIRouterError, match='provider_transient') as failure:
+        run(AIRouter(MODELS, request, tmp_path / 'state', sleep=sleep))
+    assert calls == ['cloudflare'] * 3
+    assert failure.value.retry_after_seconds is not None
+    assert failure.value.retry_after_seconds >= 30
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 422])
 def test_bad_request_and_credentials_never_switch(tmp_path, status):
     calls = []

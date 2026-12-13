@@ -351,7 +351,10 @@ class AIRouter:
                         if attempt + 1 < TRANSIENT_ATTEMPTS:
                             await self.sleep(0.5 * 2**attempt)
                             continue
-                        raise AIRouterError("provider_transient") from None
+                        raise AIRouterError(
+                            "provider_transient",
+                            retry_after_seconds=max(30.0, min(300.0, delay or 60.0)),
+                        ) from None
                     logger.error(
                         "AI request failed without switch: provider=%s model=%s status=%s",
                         model.provider,

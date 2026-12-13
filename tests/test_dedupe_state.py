@@ -1,5 +1,7 @@
 import json
 import logging
+import multiprocessing
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -194,3 +196,65 @@ def test_concurrent_claim_and_mark_are_visible_across_instances(tmp_path):
     winner.release(next(owner for owner in claims if owner is not None))
     assert loser.is_duplicate(link, 'different')
     assert loser.is_duplicate('https://t.me/other/2', 'same')
+
+
+def _claim_in_child(path, ready, release):
+    state = JsonlDedupeState(path, 30)
+    ready.send(state.claim('https://t.me/jobs/1', 'same'))
+    release.recv()
+    os._exit(0)
+
+
+def test_claim_reclaimed_only_after_owner_process_dies(tmp_path):
+    path = tmp_path / 'state.jsonl'
+    ready_parent, ready_child = multiprocessing.Pipe()
+    release_parent, release_child = multiprocessing.Pipe()
+    process = multiprocessing.Process(
+        target=_claim_in_child, args=(path, ready_child, release_child)
+    )
+    process.start()
+    try:
+        assert ready_parent.poll(5)
+        assert ready_parent.recv()
+        contender = JsonlDedupeState(path, 30)
+        assert contender.claim('https://t.me/jobs/1', 'same') is None
+        release_parent.send(True)
+        process.join(5)
+        assert process.exitcode == 0
+        reclaimed = contender.claim('https://t.me/jobs/1', 'same')
+        assert reclaimed is not None
+        contender.release(reclaimed)
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(5)
+
+
+def test_unproven_legacy_claim_is_not_reclaimed_by_age(tmp_path):
+    import sqlite3
+
+    path = tmp_path / 'state.jsonl'
+    state = JsonlDedupeState(path, 30)
+    with sqlite3.connect(state.claims_path) as connection:
+        connection.execute(
+            'INSERT INTO inflight_claims VALUES (?,?,?)',
+            ('link:https://t.me/jobs/1', 'legacy-owner', '2000-01-01T00:00:00+00:00'),
+        )
+    assert state.claim('https://t.me/jobs/1', 'same') is None
+
+
+def test_claim_with_missing_owner_lease_fails_closed(tmp_path):
+    import sqlite3
+
+    path = tmp_path / 'state.jsonl'
+    state = JsonlDedupeState(path, 30)
+    with sqlite3.connect(state.claims_path) as connection:
+        connection.execute(
+            'INSERT INTO inflight_claims VALUES (?,?,?)',
+            (
+                'link:https://t.me/jobs/1',
+                f'lease:{"0" * 32}:owner',
+                '2000-01-01T00:00:00+00:00',
+            ),
+        )
+    assert state.claim('https://t.me/jobs/1', 'same') is None

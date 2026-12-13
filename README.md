@@ -107,6 +107,8 @@ After the collector has run once, every restart, including a clean restart, auto
 
 During guarded replay, deployment health can report a fresh degraded heartbeat as ready only while both the replay guard and candidate delivery hold exist. This allows a long replay to continue without deployment rollback; it does not mean replay or delivery reconciliation has completed.
 
+In-flight dedupe claims now carry a process lease on the shared data volume. Replay can reclaim a claim after the owner process exits, then rechecks durable dedupe and channel delivery state before processing. Legacy claims without a lease still require the stopped-writer backup and reconciliation procedure. Exhausted retries for a transient AI provider error pause guarded replay for a bounded interval instead of restarting the collector; the current model remains selected until a confirmed quota response permits switching.
+
 While a live guard exists, automatic candidate delivery also requires the collector process to hold its lease. If the collector stops, delivery waits for recovery; a send that already started cannot be recalled. With monitoring paused, an existing guard keeps automatic delivery blocked until collection resumes and recovery is reviewed.
 
 ## Development and checks

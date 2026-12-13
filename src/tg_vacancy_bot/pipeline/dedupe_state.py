@@ -6,6 +6,8 @@ import logging
 import os
 import sqlite3
 import threading
+import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,62 @@ class JsonlDedupeState:
                     owner TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )''')
+        self._lease_id = uuid.uuid4().hex
+        self._leases_dir = self.claims_path.with_name(self.claims_path.name + '.leases')
+        self._leases_dir.mkdir(exist_ok=True)
+        descriptor = os.open(
+            self._leases_dir / self._lease_id,
+            os.O_CREAT | os.O_EXCL | os.O_RDWR,
+            0o600,
+        )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        self._lease_finalizer = weakref.finalize(self, os.close, descriptor)
+
+    def _dead_claim_owners(
+        self, connection: sqlite3.Connection, keys: set[str]
+    ) -> tuple[list[str], list[int]] | None:
+        """Prove conflicting owners exited before deleting their claims."""
+        placeholders = ','.join('?' for _ in keys)
+        owners = [
+            row[0]
+            for row in connection.execute(
+                f'SELECT DISTINCT owner FROM inflight_claims WHERE claim_key IN ({placeholders})',
+                tuple(keys),
+            )
+        ]
+        locked: list[int] = []
+        try:
+            for owner in owners:
+                parts = owner.split(':', 2)
+                if (
+                    len(parts) != 3
+                    or parts[0] != 'lease'
+                    or len(parts[1]) != 32
+                    or any(char not in '0123456789abcdef' for char in parts[1])
+                ):
+                    return None
+                try:
+                    descriptor = os.open(self._leases_dir / parts[1], os.O_RDWR)
+                except OSError:
+                    return None
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(descriptor)
+                    return None
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                locked.append(descriptor)
+            return owners, locked
+        finally:
+            if len(locked) != len(owners):
+                for descriptor in locked:
+                    os.close(descriptor)
 
     def _claims_connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.claims_path, timeout=10)
@@ -49,17 +107,22 @@ class JsonlDedupeState:
         self, post_link: str, text_hash: str, vacancy_id: str | None = None
     ) -> str | None:
         """Atomically claim a message across workers before external calls."""
-        owner = f'{threading.get_ident()}:{datetime.now(timezone.utc).timestamp()}'
+        owner = f'lease:{self._lease_id}:{threading.get_ident()}:{uuid.uuid4().hex}'
         keys = {f'link:{post_link}', f'hash:{text_hash}'}
         if vacancy_id:
             keys.add(f'id:{vacancy_id}')
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        stale_locks: list[int] = []
         try:
             with self._claims_connection() as connection:
                 connection.execute('BEGIN IMMEDIATE')
-                connection.execute(
-                    'DELETE FROM inflight_claims WHERE created_at < ?', (cutoff,)
-                )
+                dead = self._dead_claim_owners(connection, keys)
+                if dead is None:
+                    return None
+                dead_owners, stale_locks = dead
+                for dead_owner in dead_owners:
+                    connection.execute(
+                        'DELETE FROM inflight_claims WHERE owner=?', (dead_owner,)
+                    )
                 now = datetime.now(timezone.utc).isoformat()
                 connection.executemany(
                     'INSERT INTO inflight_claims(claim_key, owner, created_at) VALUES (?,?,?)',
@@ -67,6 +130,9 @@ class JsonlDedupeState:
                 )
         except sqlite3.IntegrityError:
             return None
+        finally:
+            for descriptor in stale_locks:
+                os.close(descriptor)
         return owner
 
     def release(self, owner: str) -> None:
