@@ -71,6 +71,42 @@ class DurableDuplicateState(LateDuplicateState):
         return True
 
 
+def test_replay_completes_low_confidence_review_without_publication(tmp_path):
+    from tg_vacancy_bot.llm.universal import _validate
+    from tg_vacancy_bot.registry import VacancyRegistry
+    from tg_vacancy_bot.telegram.links import build_vacancy_id
+
+    payload = _payload()
+    payload['confidence'] = 80
+    decision = _validate(payload)
+    notify = AsyncMock()
+    registry = VacancyRegistry(tmp_path / 'registry.sqlite3')
+    processor = VacancyProcessor(
+        keyword_filter=lambda _: True,
+        analyze_text=AsyncMock(return_value=decision),
+        append_to_sheet=AsyncMock(),
+        notify_vacancy=notify,
+        registry=registry,
+    )
+    link = 'https://t.me/jobs/1842'
+
+    saved = asyncio.run(
+        processor.process_message(
+            'Backend vacancy',
+            'Backend vacancy',
+            link,
+            datetime.now(timezone.utc),
+            'jobs',
+            require_complete=True,
+            strict_delivery=True,
+        )
+    )
+
+    assert saved is False
+    assert registry.get(build_vacancy_id(link)).decision.confidence == 80
+    notify.assert_not_awaited()
+
+
 def test_replay_rejects_unfinished_competing_claim(tmp_path, monkeypatch):
     from tg_vacancy_bot.pipeline.processor import build_text_hash, build_vacancy_id
 

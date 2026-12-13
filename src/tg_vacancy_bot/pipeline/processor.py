@@ -468,7 +468,7 @@ class VacancyProcessor:
             strict_delivery=strict_delivery,
         )
         if require_complete and (
-            not outcome.saved
+            (not outcome.saved and outcome.outcome != 'review')
             or outcome.outcome in {'delivery_uncertain', 'publish_failed'}
         ):
             raise ProcessingIncomplete(
