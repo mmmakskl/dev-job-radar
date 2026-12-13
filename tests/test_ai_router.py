@@ -142,6 +142,25 @@ def test_short_retry_after_stays_on_same_model(tmp_path):
     assert delays == [2]
 
 
+def test_gemini_short_limit_without_header_waits_before_switch(tmp_path):
+    calls = []
+    delays = []
+
+    async def request(model, **_kwargs):
+        calls.append(model.provider)
+        if len(calls) == 1:
+            raise APIError(429, body={'error': {'status': 'RESOURCE_EXHAUSTED'}})
+        return 'ok', {}
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    models = (MODELS[1], MODELS[2])
+    assert run(AIRouter(models, request, tmp_path / 'state', sleep=sleep)) == 'ok'
+    assert calls == ['gemini', 'gemini']
+    assert delays == [60]
+
+
 @pytest.mark.parametrize("error", [TimeoutError(), APIError(503)])
 def test_transient_error_retries_same_model_without_switch(tmp_path, error):
     calls = []
@@ -277,7 +296,8 @@ def test_gemini_retry_info_controls_recovery(tmp_path):
                 body={
                     "error": {
                         "status": "RESOURCE_EXHAUSTED",
-                        "details": [{"retryDelay": "45s"}],
+                        # Longer than the short same-model wait, so fail over.
+                        "details": [{"retryDelay": "90s"}],
                     }
                 },
             )

@@ -24,6 +24,7 @@ from tg_vacancy_bot import config
 logger = logging.getLogger(__name__)
 MAX_COOLDOWN = 24 * 60 * 60
 SHORT_WAIT = 10
+GEMINI_SHORT_WAIT = 60
 TRANSIENT_ATTEMPTS = 3
 CLOUDFLARE_MAX_OUTPUT_TOKENS = 2048
 _DURATION = re.compile(
@@ -312,7 +313,12 @@ class AIRouter:
                     status, code, headers, delay = _error_details(error, self.now())
                     if _confirmed_limit(model.provider, status, code, headers):
                         delay = min(MAX_COOLDOWN, delay if delay is not None else 60.0)
-                        if delay <= SHORT_WAIT and not short_wait_used:
+                        short_wait = (
+                            GEMINI_SHORT_WAIT
+                            if model.provider == "gemini"
+                            else SHORT_WAIT
+                        )
+                        if delay <= short_wait and not short_wait_used:
                             short_wait_used = True
                             await self.sleep(max(1.0, delay))
                             continue
