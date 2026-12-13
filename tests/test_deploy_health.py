@@ -71,3 +71,26 @@ def test_deploy_readiness_accepts_only_guarded_mistral_recovery(tmp_path):
     payload['degraded_reason'] = 'queue_overflow'
     path.write_text(json.dumps(payload))
     assert not bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)
+
+
+def test_deploy_readiness_accepts_fresh_guarded_live_replay(tmp_path):
+    admin_dir = tmp_path / 'admin'
+    admin_dir.mkdir()
+    path = admin_dir / 'heartbeat.json'
+    now = datetime.now(timezone.utc)
+    path.write_text(
+        json.dumps(
+            {
+                'status': 'degraded',
+                'degraded_reason': 'live_backfill_recovery',
+                'updated_at': now.isoformat(),
+            }
+        )
+    )
+    (admin_dir / 'live-active-guard').write_text('{}')
+    (tmp_path / 'candidate-delivery.hold').write_text('held')
+    started_at = (now - timedelta(seconds=1)).isoformat()
+
+    assert bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)
+    (tmp_path / 'candidate-delivery.hold').unlink()
+    assert not bot_is_ready(path, started_at, now=now, allow_guarded_recovery=True)

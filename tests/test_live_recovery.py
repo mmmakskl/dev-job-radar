@@ -125,6 +125,32 @@ def test_replay_waits_for_mistral_cooldown_and_rechecks_full_interval(
     wait.assert_awaited_once()
 
 
+def test_attached_replay_activates_guarded_heartbeat_before_history(
+    tmp_path, monkeypatch
+):
+    live = _live_module(tmp_path, monkeypatch)
+    telegram = SimpleNamespace(add_event_handler=Mock())
+    active = asyncio.Event()
+
+    async def replay(*_args, **_kwargs):
+        telegram.add_event_handler.assert_called_once()
+        assert active.is_set()
+        return {'scanned': 0, 'processed': 0, 'sources': 1}
+
+    monkeypatch.setattr(live, 'replay_overflow_history', replay)
+    report = asyncio.run(
+        live.attach_listener_and_replay(
+            telegram,
+            ['jobs'],
+            datetime(2026, 12, 10, tzinfo=timezone.utc),
+            SimpleNamespace(),
+            max_messages=10,
+            recovery_heartbeat_active=active,
+        )
+    )
+    assert report['sources'] == 1
+
+
 def test_live_worker_retries_same_unconfirmed_message_after_rate_limit(
     tmp_path, monkeypatch
 ):

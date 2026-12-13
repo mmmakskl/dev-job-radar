@@ -483,7 +483,7 @@ async def _publish_recovery_heartbeat(
         await asyncio.to_thread(
             telemetry.heartbeat,
             status='degraded',
-            degraded_reason='mistral_quota_recovery',
+            degraded_reason='live_backfill_recovery',
             settings_revision=config.SETTINGS_REVISION,
         )
         try:
@@ -507,6 +507,8 @@ async def attach_listener_and_replay(
 ) -> dict[str, int] | None:
     """Attach intake first so Telegram posts arriving during replay enter the queue."""
     telegram.add_event_handler(handle_new_message, events.NewMessage(chats=sources))
+    if recovery_heartbeat_active is not None:
+        recovery_heartbeat_active.set()
     while True:
         attached_at = datetime.now(timezone.utc)
         try:
@@ -1154,8 +1156,6 @@ async def _run_main(
         if config.MONITORING_ENABLED:
             cooldown = mistral_cooldown_remaining()
             if cooldown > 0:
-                if recover_overflow:
-                    recovery_heartbeat_active.set()
                 await asyncio.to_thread(
                     telemetry.heartbeat,
                     status='degraded',
