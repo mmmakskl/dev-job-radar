@@ -55,6 +55,8 @@ class AIModel:
 FREE_MODELS = (
     AIModel("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", 1000, 5, 5),
     AIModel("gemini", "gemini-3.5-flash-lite", 500, 4, 4),
+    AIModel("gemini", "gemini-3.6-flash", 20, 4, 2),
+    AIModel("gemini", "gemini-3.8-flash", 20, 4, 1),
     AIModel("gemini", "gemini-3.1-flash-lite", 500, 3, 4),
     AIModel("openrouter", "meta/muse-ember-1.1:free", 50, 3, 3),
 )
