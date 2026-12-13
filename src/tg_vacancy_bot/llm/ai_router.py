@@ -127,10 +127,19 @@ def _error_details(
         nested = body["errors"][0]
     details = nested if isinstance(nested, dict) else body
     code = str(details.get("code") or details.get("status") or "").casefold()
-    if (
-        code in {"", "429"}
-        and "rate limit" in str(details.get("message", "")).casefold()
-    ):
+    message = str(details.get("message", "")).casefold()
+    # Workers AI has returned 4006 for both daily quota and temporary
+    # capacity. The code alone must never decide whether to switch models.
+    if code == "4006":
+        if "daily free allocation" in message and (
+            "used up" in message or "exceeded" in message
+        ):
+            code = "3036"
+        elif "temporarily at capacity" in message:
+            code = "3040"
+        elif "rate limit" in message:
+            code = "rate_limit_exceeded"
+    if code in {"", "429"} and "rate limit" in message:
         code = "rate_limit_exceeded"
     retry = _duration_seconds(headers.get("retry-after"), now)
     reset_keys = (

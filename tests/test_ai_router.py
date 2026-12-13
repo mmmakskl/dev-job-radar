@@ -73,6 +73,57 @@ def test_confirmed_daily_quota_switches_once_and_survives_restart(tmp_path):
     ]
 
 
+def test_cloudflare_4006_daily_allocation_switches_until_reset(tmp_path):
+    calls = []
+
+    async def request(model, **_kwargs):
+        calls.append(model.provider)
+        if model.provider == 'cloudflare':
+            raise APIError(
+                429,
+                body={
+                    'errors': [
+                        {
+                            'code': 4006,
+                            'message': 'You have used up your daily free allocation of 10,000 neurons',
+                        }
+                    ]
+                },
+            )
+        return 'ok', {}
+
+    router = AIRouter(MODELS, request, tmp_path / 'state', now=lambda: 1000.0)
+    assert run(router) == 'ok'
+    assert calls == ['cloudflare', 'gemini']
+    state = router._state()
+    assert state[MODELS[0].key]['blocked_until'] - 1000 >= 23 * 3600
+
+
+def test_cloudflare_4006_capacity_retries_same_model(tmp_path):
+    calls = []
+    delays = []
+
+    async def request(model, **_kwargs):
+        calls.append(model.provider)
+        if len(calls) == 1:
+            raise APIError(
+                429,
+                body={
+                    'errors': [
+                        {'code': 4006, 'message': 'Service temporarily at capacity'}
+                    ]
+                },
+            )
+        return 'ok', {}
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    assert run(AIRouter(MODELS, request, tmp_path / 'state', sleep=sleep)) == 'ok'
+    assert calls == ['cloudflare', 'cloudflare']
+    assert delays == [0.5]
+
+
 def test_short_retry_after_stays_on_same_model(tmp_path):
     calls = []
     delays = []
