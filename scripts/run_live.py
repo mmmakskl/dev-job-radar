@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -286,6 +286,18 @@ def recovery_requested(cli_flag: bool) -> bool:
     return cli_flag or _backfill_marker().exists() or _live_guard().exists()
 
 
+@dataclass
+class ReplayProgress:
+    """Volatile offset for a retry in the same attached Telegram session."""
+
+    source_index: int = 0
+    offset_id: int = 0
+    pending_keys: set[str] | None = None
+    counts: dict[str, int] = field(
+        default_factory=lambda: {'scanned': 0, 'processed': 0, 'sources': 0}
+    )
+
+
 async def replay_overflow_history(
     telegram: TelegramClient,
     sources: list[str | int],
@@ -295,12 +307,14 @@ async def replay_overflow_history(
     *,
     max_messages: int,
     allow_legacy_marker: bool = False,
+    progress: ReplayProgress | None = None,
 ) -> dict[str, int]:
     """Replay a bounded Telegram window through the existing idempotent pipeline."""
     since = since.replace(microsecond=0)
     if max_messages < 1 or since >= until:
         raise ValueError('Invalid replay window or message limit')
-    pending_keys: set[str] = set()
+    progress = progress or ReplayProgress()
+    marker_pending: set[str] = set()
     for marker_path in (_backfill_marker(), _live_guard()):
         if not marker_path.exists():
             continue
@@ -319,14 +333,24 @@ async def replay_overflow_history(
         source_keys = set(marker.get('sources', []))
         if source_keys and source_keys != {_replay_key(source) for source in sources}:
             raise ProcessingIncomplete('replay_source_set_changed')
-        pending_keys.update(marker.get('pending', []))
-    counts = {'scanned': 0, 'processed': 0, 'sources': 0}
-    for source in sources:
+        marker_pending.update(marker.get('pending', []))
+    if progress.pending_keys is None:
+        progress.pending_keys = marker_pending
+    counts = progress.counts
+    for source_index in range(progress.source_index, len(sources)):
+        source = sources[source_index]
         # Telegram history offsets have second-level granularity. Overlap the
         # attachment second; durable dedupe absorbs any event seen twice.
         try:
+            history_options = {
+                'offset_date': until + timedelta(seconds=2),
+                'reverse': False,
+            }
+            if progress.offset_id:
+                history_options['offset_id'] = progress.offset_id
             messages = telegram.iter_messages(
-                source, offset_date=until + timedelta(seconds=2), reverse=False
+                source,
+                **history_options,
             )
         except Exception as error:
             logging.error(
@@ -354,12 +378,10 @@ async def replay_overflow_history(
                 break
             if published >= until:
                 continue
-            counts['scanned'] += 1
-            if counts['scanned'] > max_messages:
+            if counts['scanned'] >= max_messages:
                 raise ProcessingIncomplete('replay_message_limit')
             try:
                 link = get_message_link(message)
-                pending_keys.discard(_replay_key(link))
                 saved = await replay_processor.process_message(
                     message.text or '',
                     message.text or '',
@@ -369,17 +391,30 @@ async def replay_overflow_history(
                     require_complete=True,
                     strict_delivery=True,
                 )
-                counts['processed'] += int(saved)
                 await ensure_delivery_complete(
                     replay_processor, link, publication_expected=saved
                 )
+                progress.pending_keys.discard(_replay_key(link))
+                counts['scanned'] += 1
+                counts['processed'] += int(saved)
+                progress.offset_id = message.id if isinstance(message.id, int) else 0
             except ProcessingIncomplete:
                 raise
             except Exception as error:
                 logging.error('Replay post failed (%s)', type(error).__name__)
                 raise ProcessingIncomplete('replay_source_error') from None
         counts['sources'] += 1
-    if pending_keys:
+        progress.source_index = source_index + 1
+        progress.offset_id = 0
+        if counts['sources'] % 10 == 0 or counts['sources'] == len(sources):
+            logging.info(
+                'Replay progress: sources=%d/%d scanned=%d processed=%d',
+                counts['sources'],
+                len(sources),
+                counts['scanned'],
+                counts['processed'],
+            )
+    if progress.pending_keys:
         raise ProcessingIncomplete('replay_known_posts_missing')
     return counts
 
@@ -509,6 +544,7 @@ async def attach_listener_and_replay(
     telegram.add_event_handler(handle_new_message, events.NewMessage(chats=sources))
     if recovery_heartbeat_active is not None:
         recovery_heartbeat_active.set()
+    progress = ReplayProgress()
     while True:
         attached_at = datetime.now(timezone.utc)
         try:
@@ -521,6 +557,7 @@ async def attach_listener_and_replay(
                     replay_processor,
                     max_messages=max_messages,
                     allow_legacy_marker=allow_legacy_marker,
+                    progress=progress,
                 ),
                 timeout=(
                     deadline_seconds
@@ -536,7 +573,7 @@ async def attach_listener_and_replay(
             ):
                 raise
             logging.warning(
-                'Mistral quota response paused history replay; retrying the original interval.'
+                'AI request paused history replay; resuming from the last completed message in this session.'
             )
             if await _wait_for_mistral_retry(
                 telemetry,

@@ -125,6 +125,86 @@ def test_replay_waits_for_mistral_cooldown_and_rechecks_full_interval(
     wait.assert_awaited_once()
 
 
+def test_transient_replay_resumes_within_same_session_without_repeating_completed_posts(
+    tmp_path, monkeypatch
+):
+    live = _live_module(tmp_path, monkeypatch)
+    at = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    posts = {
+        'one': [
+            SimpleNamespace(id=n, text='synthetic', date=at, source='one')
+            for n in (6, 5)
+        ],
+        'two': [
+            SimpleNamespace(id=n, text='synthetic', date=at, source='two')
+            for n in (4, 3)
+        ],
+    }
+
+    class AttachedClient:
+        def __init__(self):
+            self.scans = []
+
+        def add_event_handler(self, _handler, _event):
+            pass
+
+        async def iter_messages(self, source, **kwargs):
+            offset = kwargs.get('offset_id', 0)
+            self.scans.append((source, offset))
+            for post in posts[source]:
+                if not offset or post.id < offset:
+                    yield post
+
+    client = AttachedClient()
+    live.mark_backfill_required(
+        at - timedelta(seconds=1),
+        pending_links=['https://t.me/two/4'],
+        sources=['one', 'two'],
+    )
+    monkeypatch.setattr(
+        live,
+        'get_message_link',
+        lambda message: f'https://t.me/{message.source}/{message.id}',
+    )
+    monkeypatch.setattr(
+        live, 'get_message_channel_name', lambda message: message.source
+    )
+    calls = []
+    failed_once = False
+
+    async def process(_text, _raw, link, *_args, **_kwargs):
+        nonlocal failed_once
+        calls.append(link)
+        if link.endswith('/3') and not failed_once:
+            failed_once = True
+            raise ProcessingIncomplete('provider_transient', retry_after_seconds=1)
+        return True
+
+    monkeypatch.setattr(live, '_wait_for_mistral_retry', AsyncMock(return_value=False))
+    report = asyncio.run(
+        live.attach_listener_and_replay(
+            client,
+            ['one', 'two'],
+            at - timedelta(seconds=1),
+            SimpleNamespace(process_message=process),
+            max_messages=4,
+            deadline_seconds=10,
+            telemetry=SimpleNamespace(),
+            shutdown_event=asyncio.Event(),
+        )
+    )
+
+    assert report == {'scanned': 4, 'processed': 4, 'sources': 2}
+    assert calls == [
+        'https://t.me/one/6',
+        'https://t.me/one/5',
+        'https://t.me/two/4',
+        'https://t.me/two/3',
+        'https://t.me/two/3',
+    ]
+    assert client.scans == [('one', 0), ('two', 0), ('two', 4)]
+
+
 def test_attached_replay_activates_guarded_heartbeat_before_history(
     tmp_path, monkeypatch
 ):
