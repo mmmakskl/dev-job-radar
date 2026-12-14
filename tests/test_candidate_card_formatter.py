@@ -51,10 +51,12 @@ class TelegramHTML(HTMLParser):
         self.links = []
 
     def handle_starttag(self, tag, attrs):
-        assert tag in {"b", "a"}
+        assert tag in {"b", "a", "blockquote"}
         if tag == "a":
             assert len(attrs) == 1 and attrs[0][0] == "href"
             self.links.append(attrs[0][1])
+        elif tag == 'blockquote':
+            assert attrs == [('expandable', None)]
         else:
             assert not attrs
         self.stack.append(tag)
@@ -90,6 +92,16 @@ def test_actual_card_example() -> None:
     check_html(text)
 
 
+def test_details_expand_and_long_source_is_shortened_safely() -> None:
+    text = format_card(card(raw_text='Описание & <текст> 😀 ' * 1000), now=NOW)
+    assert '<blockquote expandable>' in text
+    assert '</blockquote>' in text
+    assert '…</blockquote>' in text
+    assert '&lt;текст&gt;' in text
+    assert len(text.encode('utf-16-le')) // 2 <= 3500
+    assert 'Откликнуться ↗</a>' in text
+
+
 def test_requested_card_sections_include_source_and_explicit_unknown_grade() -> None:
     analysis = replace(
         card().analysis,
@@ -111,7 +123,10 @@ def test_requested_card_sections_include_source_and_explicit_unknown_grade() -> 
     assert '🌍 Remote' in text
     assert '📍 Только Великобритания и Северная Македония' in text
     assert '📌 <b>Главное:</b>\nИщут разработчика внутренних инструментов.' in text
-    assert '📝 <b>Подробнее:</b>\nWhat You Will Do\nBuild internal tooling.' in text
+    assert (
+        '📝 <b>Подробнее:</b>\n<blockquote expandable>What You Will Do\nBuild internal tooling.</blockquote>'
+        in text
+    )
     assert check_html(text)
 
 

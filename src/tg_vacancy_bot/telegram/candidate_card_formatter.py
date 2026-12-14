@@ -265,8 +265,8 @@ def format_card(
     # Reserve room for the publication stamp and an intact application link.
     budget = max(0, MAX_MESSAGE_UNITS - _units('\n'.join(lines)) - 1100)
     lines.append(
-        _plain(source, budget=budget)
-        if source and budget > 1
+        '<blockquote expandable>' + _plain(source, budget=budget - 35) + '</blockquote>'
+        if source and budget > 36
         else 'Полный текст недоступен. Проверьте источник вакансии.'
     )
     lines.append("🕒 " + escape(_publication(card.published_at, current, zone)))
