@@ -25,6 +25,34 @@ class FakeLangfuse:
         self.flush = Mock()
 
 
+def test_router_captures_input_and_output_only_when_enabled(tmp_path, monkeypatch):
+    client = FakeLangfuse()
+    _enable_tracing(monkeypatch, capture_content=True)
+    monkeypatch.setattr(langfuse_tracing, '_client', client)
+    model = ai_router.AIModel('gemini', 'test-model', 10, 1, 1)
+
+    async def request(*args, **kwargs):
+        return (
+            SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='answer'))]
+            ),
+            {},
+        )
+
+    router = ai_router.AIRouter((model,), request, tmp_path / 'state')
+    asyncio.run(
+        router.complete(
+            messages=[{'role': 'user', 'content': 'question'}],
+            response_format={},
+            temperature=0,
+        )
+    )
+    assert client.observation.updates[0]['input'] == [
+        {'role': 'user', 'content': 'question'}
+    ]
+    assert client.observation.updates[1]['output'] == 'answer'
+
+
 def test_router_records_provider_model_usage_and_error_without_content(
     tmp_path, monkeypatch
 ):

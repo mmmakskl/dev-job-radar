@@ -40,6 +40,8 @@ Set `MISTRAL_MODEL` in `.env` to select the vacancy analysis model (for example,
 
 Optional AI tracing uses Langfuse when `LANGFUSE_ENABLED=true` and both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set; `LANGFUSE_BASE_URL` defaults to `http://localhost:3000`. Set this URL to an address reachable from the bot container: `localhost` inside a container refers to that container, not the host or your laptop. Router traces record provider, model, latency, token usage where returned, attempt and error type; legacy Mistral traces may also record result category. Vacancy text and model output are excluded unless `LANGFUSE_CAPTURE_CONTENT=true` is explicitly enabled. These are LLM traces, while bot operational counters remain in the admin telemetry. The Langfuse 5.x SDK requires a self-hosted server version 4.59.0 or newer.
 
+The Compose bot service enables `LANGFUSE_CAPTURE_CONTENT` by default, sending prompts, vacancy text and model responses to the configured Langfuse project. Set `LANGFUSE_CAPTURE_CONTENT=false` in `.env` to disable content capture. Existing traces are not modified by this setting.
+
 ```bash
 make auth       # authorize the Telegram userbot via QR code
 make channels   # discover accessible Telegram channels

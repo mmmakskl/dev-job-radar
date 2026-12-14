@@ -24,6 +24,7 @@ services:
       - .env
     environment:
       DATA_DIR: /app/data
+      LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-true}
       SESSION_PATH: ""
       STATE_FILE_PATH: /app/data/state.jsonl
       VACANCY_GROUPS_DB_PATH: /app/data/vacancy_groups.sqlite3

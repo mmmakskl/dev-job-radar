@@ -113,7 +113,7 @@ def start_mistral_observation(
     name: str,
     model: str,
     attempt: int,
-    input_content: dict[str, str] | None = None,
+    input_content: Any | None = None,
     provider: str = 'mistral',
     temperature: float | None = None,
 ) -> MistralObservation | None:

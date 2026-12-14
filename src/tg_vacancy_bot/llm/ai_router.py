@@ -332,6 +332,7 @@ class AIRouter:
                     provider=model.provider,
                     attempt=attempt + 1,
                     temperature=temperature,
+                    input_content=messages if config.LANGFUSE_CAPTURE_CONTENT else None,
                 )
                 try:
                     response, headers = await self.request(
@@ -341,7 +342,16 @@ class AIRouter:
                         temperature=temperature,
                     )
                     if observation:
-                        observation.finish(response=response)
+                        output = None
+                        if config.LANGFUSE_CAPTURE_CONTENT:
+                            choices = getattr(response, 'choices', None) or []
+                            if choices:
+                                output = getattr(
+                                    getattr(choices[0], 'message', None),
+                                    'content',
+                                    None,
+                                )
+                        observation.finish(response=response, output_content=output)
                     remaining = headers.get("x-ratelimit-remaining-requests")
                     if remaining is not None and remaining.isdigit():
                         await self._update(model.key, {"remaining": int(remaining)})
