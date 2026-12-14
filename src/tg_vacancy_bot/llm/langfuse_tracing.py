@@ -90,9 +90,13 @@ def _get_client() -> Any | None:
         if _client is not None:
             return _client
         try:
-            from langfuse import get_client
+            from langfuse import Langfuse
 
-            _client = get_client()
+            _client = Langfuse(
+                public_key=config.LANGFUSE_PUBLIC_KEY,
+                secret_key=config.LANGFUSE_SECRET_KEY,
+                base_url=config.LANGFUSE_BASE_URL,
+            )
         except Exception as exc:
             logger.warning(
                 'Langfuse client initialization failed (%s)', type(exc).__name__
@@ -110,6 +114,8 @@ def start_mistral_observation(
     model: str,
     attempt: int,
     input_content: dict[str, str] | None = None,
+    provider: str = 'mistral',
+    temperature: float | None = None,
 ) -> MistralObservation | None:
     global _credentials_warning_emitted
     if not config.LANGFUSE_ENABLED:
@@ -129,8 +135,12 @@ def start_mistral_observation(
             name=name,
             as_type='generation',
             model=model,
-            model_parameters={'temperature': config.MISTRAL_TEMPERATURE},
-            metadata={'provider': 'mistral', 'attempt': attempt},
+            model_parameters={
+                'temperature': (
+                    config.MISTRAL_TEMPERATURE if temperature is None else temperature
+                )
+            },
+            metadata={'provider': provider, 'attempt': attempt},
         )
         if config.LANGFUSE_CAPTURE_CONTENT and input_content is not None:
             observation.update(input=input_content)

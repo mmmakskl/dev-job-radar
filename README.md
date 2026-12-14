@@ -38,7 +38,7 @@ The verified Gemini pool includes `gemini-3.5-flash-lite`, `gemini-3.1-flash-lit
 
 Set `MISTRAL_MODEL` in `.env` to select the vacancy analysis model (for example, `ministral-3b-latest`). It takes precedence over the model saved in the admin panel after the process restarts. The model must be available to your Mistral API key; changing it does not raise the provider's rate limit or the app's `MISTRAL_DAILY_LIMIT`.
 
-Optional Mistral tracing uses Langfuse when `LANGFUSE_ENABLED=true` and both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set; `LANGFUSE_BASE_URL` defaults to `http://localhost:3000`. Traces include model, latency, token usage, attempt number, result category, and error type. Vacancy text and model output are excluded unless `LANGFUSE_CAPTURE_CONTENT=true` is explicitly enabled. The Langfuse 5.x SDK requires a self-hosted server version 4.59.0 or newer.
+Optional AI tracing uses Langfuse when `LANGFUSE_ENABLED=true` and both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set; `LANGFUSE_BASE_URL` defaults to `http://localhost:3000`. Set this URL to an address reachable from the bot container: `localhost` inside a container refers to that container, not the host or your laptop. Router traces record provider, model, latency, token usage where returned, attempt and error type; legacy Mistral traces may also record result category. Vacancy text and model output are excluded unless `LANGFUSE_CAPTURE_CONTENT=true` is explicitly enabled. These are LLM traces, while bot operational counters remain in the admin telemetry. The Langfuse 5.x SDK requires a self-hosted server version 4.59.0 or newer.
 
 ```bash
 make auth       # authorize the Telegram userbot via QR code

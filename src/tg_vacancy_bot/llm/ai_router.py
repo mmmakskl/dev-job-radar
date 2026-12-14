@@ -322,6 +322,17 @@ class AIRouter:
                 )
             short_wait_used = False
             for attempt in range(TRANSIENT_ATTEMPTS):
+                from tg_vacancy_bot.llm.langfuse_tracing import (
+                    start_mistral_observation,
+                )
+
+                observation = start_mistral_observation(
+                    name='ai-provider-request',
+                    model=model.model,
+                    provider=model.provider,
+                    attempt=attempt + 1,
+                    temperature=temperature,
+                )
                 try:
                     response, headers = await self.request(
                         model,
@@ -329,13 +340,19 @@ class AIRouter:
                         response_format=response_format,
                         temperature=temperature,
                     )
+                    if observation:
+                        observation.finish(response=response)
                     remaining = headers.get("x-ratelimit-remaining-requests")
                     if remaining is not None and remaining.isdigit():
                         await self._update(model.key, {"remaining": int(remaining)})
                     return response
                 except asyncio.CancelledError:
+                    if observation:
+                        observation.finish(error=asyncio.CancelledError())
                     raise
                 except Exception as error:
+                    if observation:
+                        observation.finish(error=error)
                     status, code, headers, delay = _error_details(error, self.now())
                     if _confirmed_limit(model.provider, status, code, headers):
                         delay = min(MAX_COOLDOWN, delay if delay is not None else 60.0)

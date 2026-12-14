@@ -2,6 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tg_vacancy_bot.llm import langfuse_tracing
+from tg_vacancy_bot.llm import ai_router
+import asyncio
 
 
 class FakeObservation:
@@ -21,6 +23,38 @@ class FakeLangfuse:
         self.observation = FakeObservation()
         self.start_observation = Mock(return_value=self.observation)
         self.flush = Mock()
+
+
+def test_router_records_provider_model_usage_and_error_without_content(
+    tmp_path, monkeypatch
+):
+    client = FakeLangfuse()
+    _enable_tracing(monkeypatch)
+    monkeypatch.setattr(langfuse_tracing, '_client', client)
+    model = ai_router.AIModel('gemini', 'test-model', 10, 1, 1)
+
+    async def request(*args, **kwargs):
+        return (
+            SimpleNamespace(
+                usage=SimpleNamespace(
+                    prompt_tokens=12, completion_tokens=3, total_tokens=15
+                )
+            ),
+            {},
+        )
+
+    router = ai_router.AIRouter((model,), request, tmp_path / 'state')
+    asyncio.run(
+        router.complete(
+            messages=[{'role': 'user', 'content': 'private'}],
+            response_format={},
+            temperature=0,
+        )
+    )
+    assert client.start_observation.call_args.kwargs['metadata']['provider'] == 'gemini'
+    assert client.observation.updates[0]['usage_details']['total_tokens'] == 15
+    assert 'private' not in repr(client.observation.updates)
+    assert client.observation.ended
 
 
 def _enable_tracing(monkeypatch, *, capture_content=False):
