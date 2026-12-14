@@ -138,8 +138,18 @@ def _live_guard() -> Path:
 def arm_live_guard(since: datetime, sources: list[str | int]) -> None:
     """Durably protect the complete listener interval before accepting events."""
     guard = _live_guard()
+    new_keys = {_replay_key(s) for s in sources}
     if guard.exists():
-        return
+        try:
+            existing = json.loads(guard.read_text(encoding='utf-8'))
+            old_keys = set(existing['sources'])
+            since = datetime.fromisoformat(existing['since'])
+        except (ValueError, KeyError, TypeError) as error:
+            raise ProcessingIncomplete('replay_marker_invalid') from error
+        if not old_keys <= new_keys:
+            raise ProcessingIncomplete('replay_source_set_changed')
+        if old_keys == new_keys:
+            return
     guard.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(dir=guard.parent, prefix='.live-guard-')
     try:
@@ -147,7 +157,7 @@ def arm_live_guard(since: datetime, sources: list[str | int]) -> None:
             json.dump(
                 {
                     'since': since.replace(microsecond=0).isoformat(),
-                    'sources': sorted(_replay_key(s) for s in sources),
+                    'sources': sorted(new_keys),
                 },
                 stream,
             )
@@ -331,7 +341,9 @@ async def replay_overflow_history(
             else:
                 raise ProcessingIncomplete('replay_marker_invalid') from error
         source_keys = set(marker.get('sources', []))
-        if source_keys and source_keys != {_replay_key(source) for source in sources}:
+        if source_keys and not source_keys <= {
+            _replay_key(source) for source in sources
+        }:
             raise ProcessingIncomplete('replay_source_set_changed')
         marker_pending.update(marker.get('pending', []))
     if progress.pending_keys is None:

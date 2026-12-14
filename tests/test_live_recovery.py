@@ -74,6 +74,18 @@ class HistoryClient:
             yield message
 
 
+def test_guard_adds_new_source_durably_without_forgetting_old(tmp_path, monkeypatch):
+    live = _live_module(tmp_path, monkeypatch)
+    at = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    live.arm_live_guard(at, ['old'])
+    live.arm_live_guard(at + timedelta(days=1), ['old', 'new'])
+    guard = json.loads(live._live_guard().read_text())
+    assert set(guard['sources']) == {live._replay_key('old'), live._replay_key('new')}
+    assert datetime.fromisoformat(guard['since']) == at
+    with pytest.raises(Exception, match='source_set_changed'):
+        live.arm_live_guard(at, ['new'])
+
+
 def test_overflow_marker_records_bounded_replay_start_without_post_text(
     tmp_path, monkeypatch
 ) -> None:
