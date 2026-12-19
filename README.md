@@ -42,6 +42,8 @@ Optional AI tracing uses Langfuse when `LANGFUSE_ENABLED=true` and both `LANGFUS
 
 Admin telemetry retention and metric aggregation process journal records incrementally to limit memory use on small servers. Retention rewrites a journal through a temporary file when records expire, so the data volume needs enough free space for the retained records during cleanup.
 
+The Compose admin service is capped at 256 MiB of memory with swap disabled to reduce the risk of a global OOM on small VPS instances. If the limit is reached, the admin service can restart; the collector has a separate container. Admin API diagnostics in container logs record only a coarse route group, method, status, duration, and process RSS. Raw access logging is disabled so query values and dynamic path identifiers are not emitted.
+
 The Compose bot service enables `LANGFUSE_CAPTURE_CONTENT` by default, sending prompts, vacancy text and model responses to the configured Langfuse project. Set `LANGFUSE_CAPTURE_CONTENT=false` in `.env` to disable content capture. Existing traces are not modified by this setting.
 
 ```bash

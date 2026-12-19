@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import sqlite3
 import time
@@ -52,6 +53,60 @@ CSRF_COOKIE = 'admin_csrf'
 SESSION_MAX_AGE = 60 * 60 * 8
 LOGIN_WINDOW = 900
 LOGIN_LIMIT = 5
+_REQUEST_LOGGER = logging.getLogger('uvicorn.error')
+_ADMIN_ROUTE_GROUPS = {
+    'actions',
+    'auth',
+    'dashboard',
+    'errors',
+    'logs',
+    'metrics',
+    'operations',
+    'premium-search',
+    'prompt',
+    'search',
+    'settings',
+    'sources',
+    'vacancy-groups',
+}
+_CANDIDATE_ROUTE_GROUPS = {
+    'auth',
+    'feed',
+    'me',
+    'premium',
+    'profiles',
+    'saved',
+    'vacancies',
+}
+
+
+def _request_route_group(path: str) -> str:
+    """Classify a route without retaining dynamic path segments or query values."""
+    if path == '/':
+        return 'frontend'
+    if path == '/healthz':
+        return 'healthz'
+    parts = path.strip('/').split('/')
+    if parts[:2] != ['api', 'v1']:
+        return 'static'
+    if len(parts) > 3 and parts[2] == 'candidate':
+        candidate_route = parts[3] if parts[3] in _CANDIDATE_ROUTE_GROUPS else 'other'
+        return f'candidate/{candidate_route}'
+    if len(parts) > 2 and parts[2] in _ADMIN_ROUTE_GROUPS:
+        return f'admin/{parts[2]}'
+    return 'api/other'
+
+
+def _process_rss_kib() -> int | None:
+    """Read current resident memory on Linux without adding a dependency."""
+    try:
+        with Path('/proc/self/status').open(encoding='ascii') as status:
+            for line in status:
+                if line.startswith('VmRSS:'):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
 
 
 class LoginRequest(BaseModel):
@@ -349,6 +404,41 @@ def create_app(data_dir: str | None = None) -> FastAPI:
             "object-src 'none'; base-uri 'none'; form-action 'self'"
         )
         return response
+
+    @app.middleware('http')
+    async def request_diagnostics(request: Request, call_next):
+        route = _request_route_group(request.url.path)
+        if route in {'healthz', 'static'}:
+            return await call_next(request)
+        method = (
+            request.method
+            if request.method
+            in {'DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT'}
+            else 'OTHER'
+        )
+        started = time.perf_counter()
+        rss_before = _process_rss_kib()
+        _REQUEST_LOGGER.info(
+            'admin_http start method=%s route=%s rss_before_kib=%s',
+            method,
+            route,
+            rss_before,
+        )
+        response: Response | None = None
+        try:
+            response = await call_next(request)
+            return response
+        finally:
+            _REQUEST_LOGGER.info(
+                'admin_http finish method=%s route=%s status=%s duration_ms=%d '
+                'rss_before_kib=%s rss_after_kib=%s',
+                method,
+                route,
+                response.status_code if response is not None else 'exception',
+                round((time.perf_counter() - started) * 1000),
+                rss_before,
+                _process_rss_kib(),
+            )
 
     @app.get('/healthz')
     def health() -> dict[str, str]:
