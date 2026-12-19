@@ -90,6 +90,32 @@ class RegistryMatch:
     raw_text: str | None = None
 
 
+def _profile_classification_scope(profile: CandidateProfile) -> tuple[str, list[str]]:
+    """Build an indexed, conservative analysis scope for one profile."""
+    current_contract = profile.preferences.get('profile_contract') == PROFILE_CONTRACT
+    directions = [profile.direction_id]
+    if current_contract and profile.role_id == 'ai_engineer':
+        for direction in ('data_ai', 'ai_engineering'):
+            if classification_matches_direction(
+                direction, profile.direction_id, profile.role_id
+            ):
+                directions.append(direction)
+
+    directions = list(dict.fromkeys(directions))
+    placeholders = ','.join('?' for _ in directions)
+    predicate = f'direction_id IN ({placeholders})'
+    parameters = list(directions)
+    if current_contract:
+        predicate += ' AND role_id=?'
+        parameters.append(profile.role_id)
+    return (
+        '''WITH profile_analysis_scope AS (
+            SELECT DISTINCT analysis_id FROM registry_classifications
+            WHERE ''' + predicate + ')',
+        parameters,
+    )
+
+
 class VacancyRegistry:
     """Additive, versioned registry; connections use WAL and short transactions."""
 
@@ -142,6 +168,8 @@ class VacancyRegistry:
                         eligible_at DESC, discovered_at DESC, vacancy_id DESC,
                         latest_analysis_id
                     );
+                CREATE INDEX IF NOT EXISTS registry_vacancies_latest_analysis
+                    ON registry_vacancies(latest_analysis_id);
                 CREATE TABLE IF NOT EXISTS registry_analyses (
                     analysis_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     vacancy_id TEXT NOT NULL REFERENCES registry_vacancies(vacancy_id),
@@ -165,6 +193,8 @@ class VacancyRegistry:
                     status TEXT NOT NULL,
                     PRIMARY KEY(analysis_id,direction_id,specialization_id,role_id)
                 );
+                CREATE INDEX IF NOT EXISTS registry_classifications_profile_scope
+                    ON registry_classifications(direction_id,role_id,analysis_id);
                 CREATE TABLE IF NOT EXISTS registry_profile_matches (
                     analysis_id INTEGER NOT NULL REFERENCES registry_analyses(analysis_id),
                     profile_id TEXT NOT NULL,
@@ -621,17 +651,23 @@ class VacancyRegistry:
         current_contract = (
             profile.preferences.get('profile_contract') == PROFILE_CONTRACT
         )
+        scope_cte, scope_parameters = _profile_classification_scope(profile)
         with self._connect() as c:
             # Profile edits create a new immutable version. Compute only rows
-            # missing that exact version, in one read/write transaction.
-            missing_query = '''SELECT v.*,a.decision_json,a.reason_code,a.raw_text,a.prompt_version
-                FROM registry_vacancies v JOIN registry_analyses a
-                  ON a.analysis_id=v.latest_analysis_id
+            # in its taxonomy scope that miss this exact version.
+            missing_query = (
+                scope_cte
+                + ''' SELECT v.*,a.decision_json,a.reason_code,a.raw_text,a.prompt_version
+                FROM profile_analysis_scope scope
+                CROSS JOIN registry_analyses a ON a.analysis_id=scope.analysis_id
+                CROSS JOIN registry_vacancies v ON v.latest_analysis_id=a.analysis_id
                 WHERE v.eligible_at IS NOT NULL AND a.decision_json IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM registry_profile_matches m
                     WHERE m.analysis_id=a.analysis_id AND m.profile_id=?
                       AND m.profile_version=? AND m.matcher_version=?)'''
+            )
             missing_parameters: list[object] = [
+                *scope_parameters,
                 profile.profile_id,
                 profile.version,
                 MATCHER_VERSION,
@@ -818,20 +854,27 @@ class VacancyRegistry:
     def personal_matching_complete(
         self, telegram_user_id: int, profile_id: str, profile_version: int
     ) -> bool:
-        """Check whether every eligible analysis has a current match cache row."""
+        """Check whether every compatible eligible analysis has a current cache row."""
         profile = self.candidates.get_active_profile(telegram_user_id)
         if not profile or (profile.profile_id, profile.version) != (
             profile_id,
             profile_version,
         ):
             return False
-        query = '''SELECT 1 FROM registry_vacancies v
-            JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
+        scope_cte, scope_parameters = _profile_classification_scope(profile)
+        query = scope_cte + ''' SELECT 1 FROM profile_analysis_scope scope
+            CROSS JOIN registry_analyses a ON a.analysis_id=scope.analysis_id
+            CROSS JOIN registry_vacancies v ON v.latest_analysis_id=a.analysis_id
             WHERE v.eligible_at IS NOT NULL AND a.decision_json IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM registry_profile_matches m
                 WHERE m.analysis_id=a.analysis_id AND m.profile_id=?
                   AND m.profile_version=? AND m.matcher_version=?)'''
-        parameters: list[object] = [profile_id, profile_version, MATCHER_VERSION]
+        parameters: list[object] = [
+            *scope_parameters,
+            profile_id,
+            profile_version,
+            MATCHER_VERSION,
+        ]
         if profile.preferences.get('profile_contract') == PROFILE_CONTRACT:
             query += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
             parameters.extend((*CURRENT_COMPATIBLE_PROMPT_VERSIONS, ''))
@@ -840,21 +883,25 @@ class VacancyRegistry:
             return connection.execute(query, parameters).fetchone() is None
 
     def personal_matching_progress(self, profile: CandidateProfile) -> tuple[int, int]:
-        """Return terminally processed and eligible analysis counts for a profile."""
-        where = ''' FROM registry_vacancies v
-            JOIN registry_analyses a ON a.analysis_id=v.latest_analysis_id
+        """Return processed and eligible analysis counts in the profile's scope."""
+        scope_cte, scope_parameters = _profile_classification_scope(profile)
+        where = ''' FROM profile_analysis_scope scope
+            CROSS JOIN registry_analyses a ON a.analysis_id=scope.analysis_id
+            CROSS JOIN registry_vacancies v ON v.latest_analysis_id=a.analysis_id
             WHERE v.eligible_at IS NOT NULL AND a.decision_json IS NOT NULL'''
-        parameters: list[object] = []
+        parameters: list[object] = list(scope_parameters)
         if profile.preferences.get('profile_contract') == PROFILE_CONTRACT:
             where += ' AND a.prompt_version IN (?,?,?) AND a.raw_text IS NOT NULL AND a.raw_text != ?'
             parameters.extend((*CURRENT_COMPATIBLE_PROMPT_VERSIONS, ''))
         with self._connect() as connection:
             total = int(
-                connection.execute('SELECT COUNT(*)' + where, parameters).fetchone()[0]
+                connection.execute(
+                    scope_cte + ' SELECT COUNT(*)' + where, parameters
+                ).fetchone()[0]
             )
             processed = int(
                 connection.execute(
-                    '''SELECT COUNT(*)''' + where + ''' AND EXISTS (
+                    scope_cte + ''' SELECT COUNT(*)''' + where + ''' AND EXISTS (
                         SELECT 1 FROM registry_profile_matches m
                         WHERE m.analysis_id=a.analysis_id AND m.profile_id=?
                           AND m.profile_version=? AND m.matcher_version=?)''',
