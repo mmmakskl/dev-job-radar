@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f5f4">
+  <title>Dev Job Radar — визуальные направления</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="prototype" data-direction="a" data-theme="light">
+    <header class="selector-bar">
+      <div class="selector-brand"><span class="brand-mark">D</span><span>Dev Job Radar <small>набор визуальных концепций</small></span></div>
+      <nav class="direction-tabs" aria-label="Визуальные концепции">
+        <button class="direction-tab is-active" data-set-direction="a"><kbd>A</kbd><span>Developer Pro</span></button>
+        <button class="direction-tab" data-set-direction="b"><kbd>B</kbd><span>Editorial Jobs</span></button>
+        <button class="direction-tab" data-set-direction="c"><kbd>C</kbd><span>Native Productivity</span></button>
+      </nav>
+      <div class="bar-actions"><span class="demo-label">Синтетические данные</span><button class="theme-toggle" aria-label="Переключить тему"><span class="theme-symbol">◐</span><span class="theme-name">Светлая тема</span></button></div>
+    </header>
+    <section class="workspace" aria-label="Предпросмотр приложения">
+      <aside class="sidebar">
+        <a class="product-mark"><span class="product-glyph">⌁</span><span>job radar</span></a>
+        <button class="profile-switch" type="button"><span class="profile-avatar">М</span><span class="profile-text"><strong>Frontend engineer</strong><small>Активный профиль</small></span><span class="chevron">⌄</span></button>
+        <div class="nav-label">РАБОТА</div>
+        <nav class="side-nav" aria-label="Навигация">
+          <button class="side-link is-current"><span class="nav-icon">▤</span><span>Лента</span><b>12</b></button>
+          <button class="side-link"><span class="nav-icon">☆</span><span>Сохранённые</span></button>
+          <button class="side-link"><span class="nav-icon">◉</span><span>Профили</span></button>
+          <button class="side-link"><span class="nav-icon">✧</span><span>Premium</span></button>
+        </nav>
+        <div class="sidebar-bottom"><span class="avatar-small">М</span><span><strong>Михаил</strong><small>Настройки</small></span><button aria-label="Дополнительные настройки">···</button></div>
+      </aside>
+      <section class="feed-pane" aria-label="Лента вакансий">
+        <div class="feed-topline"><span class="crumb">Лента <span>/</span> Для вас</span><button class="icon-action" aria-label="Поиск">⌕</button></div>
+        <div class="feed-heading"><div><h1>Вакансии</h1><p>Подборка для профиля <strong>Frontend engineer</strong></p></div><button class="filter-trigger"><span>☷</span> Фильтры <i>2</i></button></div>
+        <div class="period-tabs"><button class="selected">Новые <b>12</b></button><button>Ранее</button><button>Без даты</button></div>
+        <div class="filter-summary"><span class="filter-chip">Удалённо <button aria-label="Убрать фильтр">×</button></span><span class="filter-chip">React <button aria-label="Убрать фильтр">×</button></span><button class="clear-filters">Сбросить</button></div>
+        <div class="list-meta"><span>Подтверждённые совпадения</span><span>Демо-лента</span></div>
+        <div class="vacancy-list" role="listbox" aria-label="Вакансии">
+          <button class="vacancy-row is-selected" role="option" aria-selected="true" data-vacancy="0">
+            <span class="company-symbol symbol-north">N</span><span class="vacancy-copy"><strong class="vacancy-title">Frontend-разработчик</strong><span class="company-line">Northstar Studio <i>·</i> Продуктовая команда</span><span class="vacancy-facts"><span>Middle</span><span>Удалённо</span><span>Россия</span></span><span class="skill-line"><i>React</i><i>TypeScript</i><i>Next.js</i></span></span><span class="row-trailing"><span class="posted">2 ч назад</span><span class="save-mini" aria-label="Сохранить">☆</span></span>
+          </button>
+          <button class="vacancy-row" role="option" aria-selected="false" data-vacancy="1">
+            <span class="company-symbol symbol-morrow">M</span><span class="vacancy-copy"><strong class="vacancy-title">Python-разработчик</strong><span class="company-line">Morrow Systems <i>·</i> Финансовые сервисы</span><span class="vacancy-facts"><span>Senior</span><span>Гибрид</span><span>Москва</span></span><span class="skill-line"><i>Python</i><i>FastAPI</i><i>PostgreSQL</i></span></span><span class="row-trailing"><span class="posted">5 ч назад</span><span class="save-mini" aria-label="Сохранить">☆</span></span>
+          </button>
+          <button class="vacancy-row" role="option" aria-selected="false" data-vacancy="2">
+            <span class="company-symbol symbol-plain">QA</span><span class="vacancy-copy"><strong class="vacancy-title">Инженер по автоматизации тестирования</strong><span class="company-line">Компания не указана</span><span class="vacancy-facts"><span>Middle</span><span>Удалённо</span></span><span class="skill-line"><i>Playwright</i><i>Python</i></span></span><span class="row-trailing"><span class="posted">Вчера</span><span class="save-mini" aria-label="Сохранить">☆</span></span>
+          </button>
+          <button class="vacancy-row" role="option" aria-selected="false" data-vacancy="3">
+            <span class="company-symbol symbol-vector">V</span><span class="vacancy-copy"><strong class="vacancy-title">Data Engineer</strong><span class="company-line">Vector Works</span><span class="vacancy-facts"><span>Senior</span><span>Гибрид</span><span>Берлин</span></span><span class="skill-line"><i>SQL</i><i>Airflow</i><i>Python</i></span></span><span class="row-trailing"><span class="posted">Вчера</span><span class="save-mini" aria-label="Сохранить">☆</span></span>
+          </button>
+        </div>
+        <button class="load-more">Показать ещё <span>↓</span></button>
+      </section>
+      <article class="detail-pane" aria-label="Подробности вакансии">
+        <div class="detail-toolbar"><span class="detail-context">Вакансия <span>·</span> опубликована 2 ч назад</span><div><button class="icon-action" aria-label="Поделиться">↗</button><button class="icon-action" aria-label="Закрыть подробности">×</button></div></div>
+        <div class="detail-main">
+          <div class="detail-company"><span class="company-symbol symbol-north">N</span><span>Northstar Studio</span></div>
+          <h2>Frontend-разработчик</h2>
+          <div class="detail-facts"><span>Middle</span><span>Удалённо</span><span>Россия</span></div>
+          <div class="detail-actions"><button class="save-primary">☆ <span>Сохранить вакансию</span></button><button class="source-primary">Открыть источник <span>↗</span></button></div>
+          <div class="match-note"><span class="match-mark">✓</span><span>Вакансия в ленте активного профиля <strong>Frontend engineer</strong></span></div>
+          <section class="detail-section"><h3>Кратко</h3><p>Команда развивает интерфейс продукта и ищет разработчика для работы с клиентским приложением и общими компонентами.</p></section>
+          <section class="detail-section"><h3>Технологии</h3><div class="detail-skills"><span>React</span><span>TypeScript</span><span>Next.js</span><span>CSS Modules</span></div></section>
+          <section class="detail-section source-text"><div class="source-heading"><h3>Оригинальный текст</h3><span>ИСТОЧНИК</span></div><p>Ищем Frontend-разработчика уровня Middle в команду Northstar Studio. Работаем над развитием веб-продукта и внутренней библиотекой интерфейсных компонентов.</p><p>В задачах: разработка новых экранов на React и TypeScript, участие в обсуждении технических решений и поддержка существующего кода.</p><p>Опыт работы с Next.js будет полезен. Формат — удалённый, команда распределена по России.</p><button class="source-inline">Перейти к публикации ↗</button></section>
+          <div class="source-footnote">Показан текст публикации. Краткое описание приведено отдельно, если оно есть в данных.</div>
+        </div>
+      </article>
+      <nav class="mobile-nav" aria-label="Основная навигация"><button class="active"><span>▤</span>Лента</button><button><span>☆</span>Сохранено</button><button><span>◉</span>Профили</button><button><span>✧</span>Premium</button></nav>
+      <div class="prototype-toast" role="status" aria-live="polite"></div>
+    </section>
+    <footer class="direction-note"><strong class="direction-name">A / Developer Pro</strong><span class="direction-summary">Плотная рабочая среда с точной сеткой, быстрым сканированием и зелёным акцентом для активных действий.</span><span class="device-hint">Окно можно менять по ширине; мобильная версия перестраивается в отдельный экран деталей.</span></footer>
+  </main>
+  <script src="prototype.js"></script>
+</body>
+</html>
