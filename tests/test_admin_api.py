@@ -52,6 +52,32 @@ def test_auth_status_requires_non_empty_credentials_only(tmp_path, monkeypatch) 
     assert client.get('/api/v1/auth/status').json()['configured'] is False
 
 
+def test_request_diagnostics_log_bounded_route_and_memory_only(
+    tmp_path, monkeypatch
+) -> None:
+    client = _client(tmp_path, monkeypatch)
+    measurements = iter((51_200, 64_000))
+    records: list[str] = []
+
+    monkeypatch.setattr(admin_api, '_process_rss_kib', lambda: next(measurements))
+    monkeypatch.setattr(
+        admin_api._REQUEST_LOGGER,
+        'info',
+        lambda message, *args: records.append(message % args),
+    )
+
+    response = client.get(
+        '/api/v1/candidate/vacancies/private-vacancy-id/text?cursor=private-cursor'
+    )
+
+    assert response.status_code == 401
+    assert len(records) == 2
+    assert all('candidate/vacancies' in record for record in records)
+    assert all('rss_' in record for record in records)
+    assert all('private-vacancy-id' not in record for record in records)
+    assert all('private-cursor' not in record for record in records)
+
+
 def test_login_csrf_and_redacted_channels(tmp_path, monkeypatch) -> None:
     client = _client(tmp_path, monkeypatch)
     csrf = _login(client)

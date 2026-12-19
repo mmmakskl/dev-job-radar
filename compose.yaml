@@ -51,10 +51,12 @@ services:
       dockerfile: Dockerfile
     init: true
     restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 256m
     depends_on:
       data-init:
         condition: service_completed_successfully
-    command: ["python", "-m", "uvicorn", "tg_vacancy_bot.admin.api:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips=172.30.42.2"]
+    command: ["python", "-m", "uvicorn", "tg_vacancy_bot.admin.api:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips=172.30.42.2", "--no-access-log"]
     env_file:
       - .env
     environment:

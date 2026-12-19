@@ -50,6 +50,8 @@ docker compose logs --tail=100 bot admin
 docker compose --profile candidate logs --tail=100 candidate-bot
 ```
 
+The admin container is limited to 256 MiB of memory with swap disabled. It serves both the admin panel and Candidate Mini App API; reaching the cap can restart that container but does not stop the separate live collector. For request diagnostics, inspect `docker compose logs --tail=200 admin` for `admin_http` entries, which contain only a coarse route group and resource measurements, not raw URLs or query values.
+
 Check service health and the GitHub Actions run. Automatic personal delivery additionally requires `CANDIDATE_PROFILE_DELIVERY_ENABLED=true`, an active matching profile, and an automatic delivery mode. Enabling it on an existing database can deliver accumulated matches; review the backlog first.
 
 ### Recover live collection after a stop or overflow
