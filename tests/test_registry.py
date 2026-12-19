@@ -124,6 +124,54 @@ def test_warm_personal_match_lookup_uses_bounded_sqlite_connections(tmp_path):
     assert calls <= 2
 
 
+def test_bounded_profile_matching_prioritizes_new_entries_and_advances_backlog(
+    tmp_path,
+):
+    registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
+    active = profile(registry)
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    for index in range(6):
+        registry.ingest(
+            vacancy_id=f'jobs_{index}',
+            post_link=f'https://t.me/jobs/{index}',
+            decision=decision(),
+            eligible_at=start + timedelta(days=index),
+            discovered_at=start + timedelta(days=index),
+            published_at=start - timedelta(days=index),
+        )
+
+    def processed_ids():
+        with registry._connect() as connection:
+            return [
+                row['vacancy_id']
+                for row in connection.execute(
+                    '''SELECT v.vacancy_id FROM registry_profile_matches m
+                    JOIN registry_analyses a ON a.analysis_id=m.analysis_id
+                    JOIN registry_vacancies v ON v.latest_analysis_id=a.analysis_id
+                    WHERE m.profile_id=? AND m.profile_version=?
+                    ORDER BY m.rowid''',
+                    (active.profile_id, active.version),
+                )
+            ]
+
+    registry.list_personal_matches(1, limit=0, match_batch_limit=3)
+    assert processed_ids() == ['jobs_5', 'jobs_4', 'jobs_0']
+
+    registry.ingest(
+        vacancy_id='jobs_6',
+        post_link='https://t.me/jobs/6',
+        decision=decision(),
+        eligible_at=start + timedelta(days=6),
+        discovered_at=start + timedelta(days=6),
+        published_at=start - timedelta(days=6),
+    )
+    for expected in (['jobs_6', 'jobs_3', 'jobs_1'], ['jobs_2']):
+        registry.list_personal_matches(1, limit=0, match_batch_limit=3)
+        assert processed_ids()[-len(expected) :] == expected
+
+    assert len(processed_ids()) == 7
+
+
 def test_invalid_saved_analysis_is_terminal_for_profile_matching(tmp_path):
     registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
     active = profile(registry)

@@ -217,10 +217,14 @@ class CandidateDeliveryWorker:
         *,
         allowed_user_ids: set[int],
         enabled: bool = False,
+        matching_enabled: bool | None = None,
         hold_path: str | None = None,
     ):
         self.api, self.registry, self.store = api, registry, store
         self.allowed_user_ids, self.enabled = allowed_user_ids, enabled
+        self.matching_enabled = (
+            enabled if matching_enabled is None else matching_enabled
+        )
         self.hold_path = hold_path
         self._revision_connection = None
         self._revision_lock = Lock()
@@ -344,20 +348,22 @@ class CandidateDeliveryWorker:
             await asyncio.to_thread(self._close_revision)
 
     async def tick(self, now: datetime | None = None) -> None:
-        if not self.enabled or (self.hold_path and Path(self.hold_path).exists()):
+        if not self.matching_enabled:
             return
         now = now or datetime.now(timezone.utc)
+        delivery_available = self.enabled and not (
+            self.hold_path and Path(self.hold_path).exists()
+        )
         for user_id in sorted(self.allowed_user_ids):
             active = await asyncio.to_thread(
                 self.registry.candidates.get_active_profile, user_id
             )
-            if active is None or active.preferences.get('delivery_mode') not in {
-                'immediate',
-                'hourly',
-            }:
+            if active is None:
                 continue
+            mode = active.preferences.get('delivery_mode', 'manual')
+            automatic = mode in {'immediate', 'hourly'}
             hourly_key = None
-            if active.preferences.get('delivery_mode') == 'hourly':
+            if automatic and mode == 'hourly':
                 local_now = now.astimezone(
                     ZoneInfo(active.preferences.get('timezone', 'Europe/Moscow'))
                 )
@@ -381,10 +387,12 @@ class CandidateDeliveryWorker:
             matches = await asyncio.to_thread(
                 self.registry.list_personal_matches,
                 user_id,
-                pending_only=True,
-                limit=100,
+                pending_only=delivery_available and automatic,
+                limit=100 if delivery_available and automatic else 0,
                 match_batch_limit=100,
             )
+            if not delivery_available or not automatic:
+                continue
             groups: dict[tuple[str, str], list[DeliveryItem]] = {}
             for match in matches:
                 profile = determining_profile(match)

@@ -326,7 +326,9 @@ def test_delivery_uses_only_the_selected_active_profile(tmp_path):
     assert store.get_active_profile(1).profile_id == immediate.profile_id
 
 
-def test_manual_profile_skips_delivery_matching_until_automatic(tmp_path, monkeypatch):
+def test_manual_profile_is_background_matched_without_automatic_delivery(
+    tmp_path, monkeypatch
+):
     store, registry, profile, decision = setup(tmp_path, 'manual')
     ingest(registry, decision)
     api = FakeBotApi()
@@ -340,15 +342,51 @@ def test_manual_profile_skips_delivery_matching_until_automatic(tmp_path, monkey
 
     monkeypatch.setattr(registry, 'list_personal_matches', count_matches)
     asyncio.run(runner.tick(NOW + timedelta(hours=2)))
-    assert calls == []
+    assert calls
+    assert len(original(1)) == 1
     assert api.messages == []
+    assert states(runner.store) == {}
     store.update_profile(
         1, profile.profile_id, preferences={'delivery_mode': 'immediate'}
     )
     asyncio.run(runner.tick(NOW + timedelta(hours=2)))
-    assert calls
     assert len(api.messages) == 1
     assert states(runner.store) == {'jobs_1': 'sent'}
+
+
+def test_background_matching_runs_when_automatic_delivery_is_disabled(tmp_path):
+    _, registry, _, decision = setup(tmp_path, 'manual')
+    ingest(registry, decision)
+    api = FakeBotApi()
+    runner = CandidateDeliveryWorker(
+        api,
+        registry,
+        PersonalDeliveryStore(registry.path),
+        allowed_user_ids={1},
+        enabled=False,
+        matching_enabled=True,
+    )
+
+    asyncio.run(runner.tick(NOW))
+
+    assert len(registry.list_personal_matches(1)) == 1
+    assert api.messages == []
+    assert states(runner.store) == {}
+
+
+def test_delivery_hold_blocks_sending_but_not_background_matching(tmp_path):
+    _, registry, _, decision = setup(tmp_path, 'immediate')
+    ingest(registry, decision)
+    api = FakeBotApi()
+    hold_path = tmp_path / 'candidate-delivery.hold'
+    hold_path.write_text('maintenance', encoding='utf-8')
+    runner = worker(api, registry, hold_path=str(hold_path))
+
+    asyncio.run(runner.tick(NOW))
+
+    assert len(registry.list_personal_matches(1)) == 1
+    assert api.messages == []
+    assert states(runner.store) == {}
 
 
 def test_hourly_delivery_skips_unchanged_scans_but_checks_new_data_and_hour(

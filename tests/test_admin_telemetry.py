@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from tg_vacancy_bot.admin.telemetry import TelemetryStore, sanitize_text
 
 
@@ -123,3 +125,50 @@ def test_cleanup_prunes_only_expired_observability_data(tmp_path) -> None:
     assert removed == {'logs': 1, 'operations': 1, 'metrics': 1, 'errors': 1}
     assert protected_state.read_text(encoding='utf-8') == 'must stay\n'
     assert protected_settings.read_text(encoding='utf-8') == '{}'
+
+
+def test_cleanup_streams_journal_without_loading_it_in_memory(tmp_path, monkeypatch):
+    store = TelemetryStore(str(tmp_path))
+    store.directory.mkdir(parents=True)
+    old = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    recent = datetime.now(timezone.utc).isoformat()
+    store.logs_path.write_text(
+        json.dumps({'at': old}) + '\n' + json.dumps({'at': recent}) + '\n',
+        encoding='utf-8',
+    )
+
+    def reject_bulk_read(*_args, **_kwargs):
+        raise AssertionError('cleanup must not load the complete journal')
+
+    monkeypatch.setattr(store, '_read_jsonl', reject_bulk_read)
+    assert store._prune_jsonl(store.logs_path, 1) == 1
+    assert json.loads(store.logs_path.read_text(encoding='utf-8'))['at'] == recent
+
+
+def test_metric_aggregations_stream_without_bulk_read(tmp_path, monkeypatch):
+    store = TelemetryStore(str(tmp_path))
+    store.record_metric('post_processed', 'pipeline')
+
+    def reject_bulk_read(*_args, **_kwargs):
+        raise AssertionError('metric aggregation must stream')
+
+    monkeypatch.setattr(store, '_read_jsonl', reject_bulk_read)
+    assert store.today_metrics()['counts']['posts_processed'] == 1
+    assert store.latest_metric_at('post_processed') is not None
+    assert store.recent_metric_count('post_processed', 'pipeline', 60) == 1
+
+
+def test_cleanup_preserves_original_when_replacement_fails(tmp_path, monkeypatch):
+    store = TelemetryStore(str(tmp_path))
+    store.directory.mkdir(parents=True)
+    old = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    original = json.dumps({'at': old}) + '\n'
+    store.logs_path.write_text(original, encoding='utf-8')
+
+    def fail_replace(*_args):
+        raise OSError('replace failed')
+
+    monkeypatch.setattr('tg_vacancy_bot.admin.telemetry.os.replace', fail_replace)
+    with pytest.raises(OSError, match='replace failed'):
+        store._prune_jsonl(store.logs_path, 1)
+    assert store.logs_path.read_text(encoding='utf-8') == original

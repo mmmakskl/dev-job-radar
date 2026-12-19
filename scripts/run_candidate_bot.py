@@ -126,6 +126,7 @@ async def _run_candidate_bot() -> None:
         registry,
         PersonalDeliveryStore(config.CANDIDATE_BOT_DB_PATH),
         enabled=config.CANDIDATE_PROFILE_DELIVERY_ENABLED,
+        matching_enabled=True,
         allowed_user_ids=config.CANDIDATE_BOT_ALLOWED_USER_IDS,
         hold_path=str(Path(config.DATA_DIR) / 'candidate-delivery.hold'),
     )

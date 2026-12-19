@@ -137,6 +137,11 @@ class VacancyRegistry:
                     ON registry_sources(post_link);
                 CREATE INDEX IF NOT EXISTS registry_eligible_latest
                     ON registry_vacancies(eligible_at, latest_analysis_id);
+                CREATE INDEX IF NOT EXISTS registry_profile_matching_order
+                    ON registry_vacancies(
+                        eligible_at DESC, discovered_at DESC, vacancy_id DESC,
+                        latest_analysis_id
+                    );
                 CREATE TABLE IF NOT EXISTS registry_analyses (
                     analysis_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     vacancy_id TEXT NOT NULL REFERENCES registry_vacancies(vacancy_id),
@@ -639,9 +644,45 @@ class VacancyRegistry:
                 missing_query += f' AND v.vacancy_id IN ({marks})'
                 missing_parameters.extend(sorted(vacancy_ids))
             if match_batch_limit is not None:
-                missing_query += ' LIMIT ?'
-                missing_parameters.append(max(0, match_batch_limit))
-            missing = c.execute(missing_query, missing_parameters).fetchall()
+                batch_limit = max(0, match_batch_limit)
+                if batch_limit == 0:
+                    missing = []
+                elif vacancy_ids is None and batch_limit > 1:
+                    newest = c.execute(
+                        missing_query
+                        + ''' ORDER BY v.eligible_at DESC,v.discovered_at DESC,
+                            v.vacancy_id DESC LIMIT ?''',
+                        [*missing_parameters, batch_limit - 1],
+                    ).fetchall()
+                    oldest = c.execute(
+                        missing_query
+                        + ''' ORDER BY v.eligible_at ASC,v.discovered_at ASC,
+                            v.vacancy_id ASC LIMIT 1''',
+                        missing_parameters,
+                    ).fetchall()
+                    selected = {row['latest_analysis_id'] for row in newest}
+                    missing = [
+                        *newest,
+                        *(
+                            row
+                            for row in oldest
+                            if row['latest_analysis_id'] not in selected
+                        ),
+                    ]
+                else:
+                    missing = c.execute(
+                        missing_query
+                        + ''' ORDER BY v.eligible_at DESC,v.discovered_at DESC,
+                            v.vacancy_id DESC LIMIT ?''',
+                        [*missing_parameters, batch_limit],
+                    ).fetchall()
+            else:
+                missing = c.execute(
+                    missing_query
+                    + ''' ORDER BY v.eligible_at DESC,v.discovered_at DESC,
+                        v.vacancy_id DESC''',
+                    missing_parameters,
+                ).fetchall()
             for row in missing:
                 if current_contract and (
                     row['prompt_version'] not in CURRENT_COMPATIBLE_PROMPT_VERSIONS
@@ -743,7 +784,9 @@ class VacancyRegistry:
                 )
                 parameters.insert(0, telegram_user_id)
             query += (
-                ' ORDER BY COALESCE(v.published_at,v.discovered_at) DESC,v.vacancy_id'
+                ' ORDER BY v.eligible_at DESC,v.discovered_at DESC,v.vacancy_id DESC'
+                if pending_only
+                else ' ORDER BY COALESCE(v.published_at,v.discovered_at) DESC,v.vacancy_id'
             )
             if limit is not None:
                 query += ' LIMIT ? OFFSET ?'
