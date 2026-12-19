@@ -230,6 +230,7 @@ def test_history_continues_processing_while_sheet_export_is_stalled(
     history = importlib.import_module('scripts.parse_history')
     release = None
     entered = None
+    second_analyzed = None
     seen = []
 
     class Client:
@@ -249,6 +250,7 @@ def test_history_continues_processing_while_sheet_export_is_stalled(
     async def analyze(text):
         seen.append(text)
         if len(seen) == 2:
+            second_analyzed.set()
             release.set()
         return validate_analysis_result(valid_payload())
 
@@ -264,13 +266,17 @@ def test_history_continues_processing_while_sheet_export_is_stalled(
     monkeypatch.setattr(history, 'get_message_channel_name', lambda message: 'jobs')
 
     async def scenario():
-        nonlocal release, entered
+        nonlocal release, entered, second_analyzed
         release = asyncio.Event()
         entered = asyncio.Event()
+        second_analyzed = asyncio.Event()
         task = asyncio.create_task(history.parse_history(since=WHEN))
         try:
             await asyncio.wait_for(entered.wait(), timeout=1)
-            await asyncio.sleep(0.05)
+            try:
+                await asyncio.wait_for(second_analyzed.wait(), timeout=1)
+            except asyncio.TimeoutError:
+                pass
             processed = list(seen)
         finally:
             release.set()
