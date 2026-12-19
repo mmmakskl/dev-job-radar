@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ru" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta name="description" content="Изолированные визуальные концепции ленты Candidate Mini App.">
+  <title>Визуальные направления · Dev Job Radar</title>
+  <link rel="stylesheet" href="prototypes.css">
+  <script src="prototypes.js" defer></script>
+</head>
+<body>
+  <main class="review-board">
+    <header class="review-head">
+      <div>
+        <p class="review-kicker">Dev Job Radar · концепты интерфейса</p>
+        <h1>Лента вакансий</h1>
+        <p class="review-intro">Три визуальных направления для одного сценария. Выбери вариант и сравни его на телефоне и десктопе.</p>
+      </div>
+      <p class="demo-notice">Демонстрационные примеры · данные и действия не связаны с аккаунтом</p>
+    </header>
+
+    <section class="concept-picker" aria-label="Визуальные направления">
+      <button class="concept-tab is-active" type="button" role="tab" aria-selected="true" data-concept-choice="field">
+        <span>01</span><strong>Тёплый индекс</strong><small>Редакционный · бумага и лесной зелёный</small>
+      </button>
+      <button class="concept-tab" type="button" role="tab" aria-selected="false" data-concept-choice="signal">
+        <span>02</span><strong>Точная сетка</strong><small>Утилитарный · холодный белый и синий сигнал</small>
+      </button>
+      <button class="concept-tab" type="button" role="tab" aria-selected="false" data-concept-choice="ember">
+        <span>03</span><strong>Вечерний список</strong><small>Тёмная редакционная тема · уголь и медь</small>
+      </button>
+    </section>
+
+    <section class="direction-notes" aria-live="polite">
+      <div class="direction-copy">
+        <h2 id="direction-title">Тёплый индекс</h2>
+        <p id="direction-summary">Спокойная лента для вдумчивого чтения. Заголовки вакансий задают ритм, тонкие разделители заменяют повторяющиеся карточки.</p>
+      </div>
+      <dl class="direction-specs">
+        <div><dt>Палитра</dt><dd id="direction-palette">Известковая бумага · чернильный · лесной · охра</dd></div>
+        <div><dt>Шрифт</dt><dd id="direction-type">Georgia для заголовков · системный sans-serif для текста</dd></div>
+        <div><dt>Композиция</dt><dd id="direction-composition">Боковая навигация · лента и контекстная колонка</dd></div>
+        <div><dt>Компоненты</dt><dd id="direction-components">Строки с разделителями · почти без карточных контейнеров</dd></div>
+        <div><dt>Плотность и движение</dt><dd id="direction-motion">Средняя плотность · мягкий отклик без анимации списка</dd></div>
+      </dl>
+      <div class="swatches" id="direction-swatches" aria-label="Образцы цветов">
+        <span style="--swatch:var(--field-paper)" title="Бумага"></span><span style="--swatch:var(--field-ink)" title="Чернильный"></span><span style="--swatch:var(--field-forest)" title="Лесной"></span><span style="--swatch:var(--field-ochre)" title="Охра"></span>
+      </div>
+    </section>
+
+    <div class="preview-toolbar">
+      <div><strong>Главный экран кандидата</strong><span id="viewport-label">Десктоп · 1440 px</span></div>
+      <div class="viewport-switch" role="group" aria-label="Размер прототипа">
+        <button type="button" class="is-active" aria-pressed="true" data-device-choice="desktop">Десктоп</button>
+        <button type="button" aria-pressed="false" data-device-choice="mobile">Телефон</button>
+      </div>
+      <div class="theme-switch" role="group" aria-label="Тема прототипа">
+        <button type="button" class="is-active" aria-pressed="true" data-theme-choice="light">Светлая</button>
+        <button type="button" aria-pressed="false" data-theme-choice="dark">Тёмная</button>
+      </div>
+    </div>
+    <p class="prototype-feedback" id="prototype-feedback" role="status" aria-live="polite" hidden></p>
+
+    <section class="preview-stage" aria-label="Прототип ленты вакансий">
+      <div class="app-shell" id="app" data-concept="signal" data-device="desktop">
+        <aside class="side-nav">
+          <a class="wordmark" href="#top" aria-label="Radar — главная">radar<span>.</span></a>
+          <p class="nav-heading">Рабочее пространство</p>
+          <nav aria-label="Основные разделы" class="side-links">
+            <button class="nav-link is-current" type="button" data-destination="Лента">Лента вакансий</button>
+            <button class="nav-link" type="button" data-destination="Сохранённое">Сохранённое</button>
+            <button class="nav-link" type="button" data-destination="Профили">Мои профили</button>
+            <button class="nav-link" type="button" data-destination="Premium поиск">Premium поиск</button>
+          </nav>
+          <div class="profile-mini"><span class="profile-initial">G</span><span><strong>Go Backend</strong><small>Активный профиль</small></span><button type="button" aria-label="Выбрать профиль" class="profile-caret">⌄</button></div>
+        </aside>
+
+        <header class="topbar">
+          <div class="topbar-label"><span>Лента</span><span class="crumb-separator">/</span><strong>Подходящие вакансии</strong></div>
+          <div class="topbar-actions"><span class="active-profile">Профиль <strong>Go Backend</strong></span><button class="profile-switch" type="button">Сменить</button></div>
+        </header>
+
+        <header class="mobile-head">
+          <a class="wordmark" href="#top">radar<span>.</span></a>
+          <button class="mobile-profile" type="button">Go Backend <span>Сменить</span></button>
+        </header>
+
+        <header class="wide-nav">
+          <a class="wordmark" href="#top">radar<span>.</span></a>
+          <nav aria-label="Основные разделы" class="wide-links">
+            <button class="nav-link is-current" type="button" data-destination="Лента">Лента вакансий</button>
+            <button class="nav-link" type="button" data-destination="Сохранённое">Сохранённое</button>
+            <button class="nav-link" type="button" data-destination="Профили">Мои профили</button>
+            <button class="nav-link" type="button" data-destination="Premium поиск">Premium поиск</button>
+          </nav>
+          <button class="profile-switch" type="button">Go Backend · сменить</button>
+        </header>
+
+        <main class="workspace" id="top">
+          <section class="feed-heading">
+            <div><p class="section-label">Активный профиль · Go Backend</p><h2>Вакансии для вас</h2><p class="heading-support">Совпадения по выбранной роли и навыкам</p></div>
+            <button class="refresh-action" type="button" aria-label="Обновить ленту">Обновить</button>
+          </section>
+
+          <div class="feed-tools">
+            <label class="search-field"><span class="visually-hidden">Поиск в ленте</span><input type="search" placeholder="Поиск по вакансиям" data-search></label>
+            <div class="period-tabs" role="tablist" aria-label="Период вакансий"><button class="is-selected" type="button" role="tab" aria-selected="true">Для меня</button><button type="button" role="tab" aria-selected="false">Новые</button><button type="button" role="tab" aria-selected="false">Ранее</button></div>
+            <button class="filter-button" type="button" aria-expanded="false" data-filter-toggle>Фильтры <span>＋</span></button>
+          </div>
+
+          <div class="filter-drawer" hidden>
+            <label>Формат <select><option>Любой формат</option><option>Удалённо</option><option>Гибрид</option></select></label>
+            <label>Регион <select><option>Любой регион</option><option>Россия</option><option>Европа</option></select></label>
+            <label>Язык вакансии <select><option>Любой язык</option><option>Русский</option><option>Английский</option></select></label>
+            <button type="button" class="apply-filters">Показать вакансии</button>
+          </div>
+
+          <div class="content-layout">
+            <section class="vacancy-list" aria-label="Подходящие вакансии">
+              <article class="vacancy-row" data-vacancy>
+                <div class="vacancy-meta"><span>Пример вакансии</span><time>Недавно</time></div>
+                <div class="vacancy-main"><div><p class="company-name">Компания · пример</p><h3>Go-разработчик</h3><p class="vacancy-summary">Роль и требования показаны условно для демонстрации композиции.</p></div><button class="save-button" type="button" aria-pressed="false">Сохранить</button></div>
+                <div class="vacancy-footer"><span>Go</span><span>Удалённо</span><span>Грейд не указан</span><button type="button" class="details-button" data-details>Подробнее</button></div>
+              </article>
+              <article class="vacancy-row" data-vacancy>
+                <div class="vacancy-meta"><span>Пример вакансии</span><time>Дата не указана</time></div>
+                <div class="vacancy-main"><div><p class="company-name">Компания · пример</p><h3>Инженер серверной платформы</h3><p class="vacancy-summary">Этот текст — заглушка, не описание реальной вакансии.</p></div><button class="save-button" type="button" aria-pressed="false">Сохранить</button></div>
+                <div class="vacancy-footer"><span>Go</span><span>Формат не указан</span><span>Грейд не указан</span><button type="button" class="details-button" data-details>Подробнее</button></div>
+              </article>
+              <article class="vacancy-row" data-vacancy>
+                <div class="vacancy-meta"><span>Пример вакансии</span><time>Дата не указана</time></div>
+                <div class="vacancy-main"><div><p class="company-name">Компания · пример</p><h3>Backend-разработчик</h3><p class="vacancy-summary">Состав вакансии и условия в рабочем приложении приходят из источника.</p></div><button class="save-button" type="button" aria-pressed="false">Сохранить</button></div>
+                <div class="vacancy-footer"><span>Go</span><span>Регион не указан</span><span>Грейд не указан</span><button type="button" class="details-button" data-details>Подробнее</button></div>
+              </article>
+              <p class="no-results" hidden>Ничего не найдено. Попробуйте изменить запрос или фильтры.</p>
+            </section>
+
+            <aside class="context-panel">
+              <div class="profile-context">
+              <section class="context-section"><p class="section-label">Ваш профиль</p><h3>Go Backend</h3><p>Лента учитывает роль, навыки и заданные ограничения.</p><button type="button" class="text-action">Настроить профиль</button></section>
+              <section class="context-section"><p class="section-label">Фильтры ленты</p><div class="filter-summary"><span>Формат</span><strong>Любой</strong></div><div class="filter-summary"><span>Регион</span><strong>Любой</strong></div><div class="filter-summary"><span>Язык</span><strong>Любой</strong></div><button class="text-action" type="button" data-filter-toggle>Изменить фильтры</button></section>
+              <p class="source-note">Вакансии показаны как примеры макета. Источник текста в продукте может быть недоступен.</p>
+              </div>
+              <section class="selected-detail"><p class="section-label">Выбрана вакансия · пример</p><p class="company-name">Компания · пример</p><h3>Go-разработчик</h3><p>Подробности открываются рядом со списком, чтобы не терять место в ленте.</p><div class="detail-facts"><span>Стек не указан</span><span>Условия не указаны</span></div><button class="detail-source" type="button">Открыть источник</button></section>
+            </aside>
+          </div>
+        </main>
+
+        <nav class="bottom-nav" aria-label="Основные разделы">
+          <button class="is-current" type="button" data-destination="Лента"><span>Лента</span></button>
+          <button type="button" data-destination="Сохранённое"><span>Сохранённое</span></button>
+          <button type="button" data-destination="Профили"><span>Профили</span></button>
+          <button type="button" data-destination="Premium поиск"><span>Premium</span></button>
+        </nav>
+
+        <dialog class="vacancy-dialog" aria-labelledby="dialog-title">
+          <form method="dialog"><button class="dialog-close" aria-label="Закрыть подробности">Закрыть</button></form>
+          <p class="section-label">Пример вакансии</p><h2 id="dialog-title">Go-разработчик</h2>
+          <p>В реальном интерфейсе здесь будут только данные вакансии и исходный текст, полученный из источника.</p>
+          <button class="dialog-source" type="button">Открыть источник</button>
+        </dialog>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

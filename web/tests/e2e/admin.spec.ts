@@ -102,3 +102,19 @@ test('private screens use the full content width at every supported viewport', a
     }
   }
 });
+
+test('confirmation keeps keyboard focus in the dialog and returns it on Escape', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Пароль администратора').fill('e2e-password');
+  await page.getByRole('button', { name: 'Войти' }).click();
+  const trigger = page.getByRole('button', { name: 'Перезапустить бота' });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: 'Подтвердить' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});

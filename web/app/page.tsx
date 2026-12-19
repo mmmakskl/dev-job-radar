@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SearchPanel } from '../components/search-panel';
 import { PremiumSearchPanel } from '../components/premium-search-panel';
 import { premiumApi, type PremiumCapabilities } from '../lib/api';
@@ -100,6 +100,15 @@ export default function Page() {
   useEffect(()=>{const stored=window.localStorage.getItem('admin-theme');if(stored==='dark')setTheme('dark');},[]);
   useEffect(()=>{document.documentElement.classList.toggle('dark',theme==='dark');document.documentElement.dataset.theme=theme;window.localStorage.setItem('admin-theme',theme);},[theme]);
   useEffect(()=>{const action=dashboard?.active_action;if(!action)return;setProgress('Операция выполняется…');waitForAction(action.id).then(async result=>{setProgress(actionResult(result));await refresh();setSourcesRefresh(value=>value+1);}).catch(reason=>setError(reason instanceof Error?reason.message:'Не удалось получить статус операции'));},[dashboard?.active_action?.id,refresh]);
+  const mainRef = useRef<HTMLElement>(null);
+  const lastRoute = useRef(route);
+  useEffect(() => {
+    if (lastRoute.current !== route) {
+      lastRoute.current = route;
+      mainRef.current?.focus({ preventScroll: true });
+      if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+    }
+  }, [route]);
   const go=(path:Route)=>navigate(path);
   if(!ready) return <main className="shell">Загружаем…</main>;
   if(!settings) return <LoginForm configured={configured} onLogin={async(password)=>{await api.login(password);await refresh();}}/>;
@@ -120,8 +129,9 @@ export default function Page() {
   else if(route==='/errors') content=<section className="screen"><div className="section-title"><div><h1>Активные ошибки</h1><p className="muted">Показаны только неразрешённые, безопасно очищенные ошибки. Повтор пока не поддерживается.</p></div><button className="button secondary" onClick={()=>void refresh()} disabled={loading}>Обновить</button></div><AttentionPanel errors={attention} loading={loading} onResolve={resolve} showEmpty/></section>;
   else content=<DashboardView dashboard={dashboard} metrics={metrics} errors={attention} loading={loading} onNavigate={go} onRefresh={()=>void refresh()} onResolve={resolve}/>;
   return <div className="admin-layout">
+    <a className="admin-skip-link" href="#admin-main">К основному содержимому</a>
     {header}
-    <main className="admin-main">
+    <main id="admin-main" className="admin-main" tabIndex={-1} ref={mainRef}>
       <header className="admin-topbar"><div className="breadcrumb"><span>Go Radar</span><Icon name="chevron"/><strong>{routeLabels[route]}</strong></div><div className="top-actions"><button className="icon-button" onClick={()=>setTheme(theme==='light'?'dark':'light')} aria-label={theme==='light'?'Включить тёмную тему':'Включить светлую тему'}><Icon name={theme==='light'?'moon':'sun'}/></button><button className="icon-button" onClick={()=>void logout()} aria-label="Выйти"><Icon name="logout"/></button></div></header>
       {error&&<p className="admin-alert" role="alert">{error}</p>}{progress&&<p className="admin-progress" role="status">{progress}</p>}
       <div className="page-content">{content}</div>

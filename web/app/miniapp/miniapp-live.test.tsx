@@ -511,7 +511,7 @@ it('shows one-time-code sign in outside Telegram without sample vacancies', asyn
 
   render(<MiniappPage/>);
 
-  expect(await screen.findByRole('heading', { name: /Подходящие вакансии.*В одном месте/ })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Вход через Telegram' })).toBeInTheDocument();
   expect(screen.getByLabelText('Код из Telegram')).toBeInTheDocument();
   expect(screen.queryByText('Go Backend Developer')).not.toBeInTheDocument();
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -749,4 +749,47 @@ it('filters the feed without changing the profile', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Показать вакансии' }));
   await waitFor(() => expect(calls.some(call => call.includes('formats=remote'))).toBe(true));
   expect(calls.some(call => call.startsWith('PUT ') && call.includes('/profiles/'))).toBe(false);
+});
+
+it('keeps missing vacancy facts out of both the list and the details', async () => {
+  const partial = { ...liveVacancy, company: 'Не указана', grade: '—', format: 'Не указано', location: 'Не указано', salary: '-' };
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1 }, profiles: [liveProfile], active_profile_id: 'p1' });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ profile_id: 'p1', profile_version: 1, state: 'ready', items: [partial], total: 1 });
+    if (input.endsWith('/text')) return response({ text: '' });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates') || input.endsWith('/premium/runs')) return response({ items: [] });
+    return response({}, 404);
+  }));
+
+  render(<MiniappPage/>);
+  fireEvent.click(await screen.findByRole('button', { name: partial.title }));
+  const details = within(screen.getByRole('dialog', { name: 'Подробности вакансии' }));
+  expect(details.queryAllByText(/не указан/i)).toHaveLength(0);
+  expect(await details.findByText('Оригинальный текст недоступен.')).toBeInTheDocument();
+  expect(details.getByText('Go')).toBeInTheDocument();
+});
+
+it('ignores late Premium results after switching runs', async () => {
+  const runs = ['old', 'new'].map(id => ({ id, query: `Run ${id}`, status: 'completed', confirmed_count: 1 }));
+  let resolveOld!: (value: Response) => void;
+  const delayedOld = new Promise<Response>(resolve => { resolveOld = resolve; });
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (input.endsWith('/me')) return response({ user: { id: 1 }, profiles: [liveProfile], active_profile_id: 'p1', premium_enabled: true });
+    if (input.endsWith('/feed/settings')) return response({ older_days: 7, max_older_days: 30 });
+    if (input.includes('/feed')) return response({ items: [liveVacancy], total: 1 });
+    if (input.endsWith('/premium/runs/old/results')) return delayedOld;
+    if (input.endsWith('/premium/runs/new/results')) return response({ items: [{ ...liveVacancy, id: 'new-result', title: 'New result' }] });
+    if (input.endsWith('/premium/runs')) return response({ items: runs });
+    if (input.endsWith('/saved') || input.endsWith('/premium/templates')) return response({ items: [] });
+    return response({}, 404);
+  }));
+  render(<MiniappPage/>);
+  await screen.findByText('Live vacancy');
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Навигация' })).getByRole('button', { name: /Premium поиск/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Run new/ }));
+  expect(await screen.findByText('New result')).toBeInTheDocument();
+  await act(async () => { resolveOld(await response({ items: [{ ...liveVacancy, id: 'old-result', title: 'Old result' }] })); });
+  expect(screen.queryByText('Old result')).not.toBeInTheDocument();
+  expect(screen.getByText('New result')).toBeInTheDocument();
 });

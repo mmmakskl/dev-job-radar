@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import catalog from '../../../src/tg_vacancy_bot/data/it_roles.v1.json';
 import bridgeCatalog from '../../../src/tg_vacancy_bot/data/it_roles.v3.json';
-import OrbitMark from './orbit-mark';
+import MotionPresence from './motion-presence';
+import { usePanelFocus } from '../../lib/use-panel-focus';
+import OrbitMark, { CandidateLoading } from './orbit-mark';
 import { startVisiblePoll } from '../../lib/visible-poll';
 import {
   CandidateApi,
@@ -30,6 +32,7 @@ async function withTimeout<T>(operation: Promise<T>): Promise<T> {
 
 type Screen = 'feed' | 'saved' | 'profiles' | 'premium';
 type Bucket = 'all' | 'new' | 'older' | 'undated';
+type TelegramBackButton = { show: () => void; hide: () => void; onClick: (callback: () => void) => void; offClick: (callback: () => void) => void };
 const activeProfile = (identity: CandidateMe | null): CandidateProfile | null =>
   identity && (identity.profile_state === undefined || identity.profile_state === 'single')
     ? identity.profiles.find(profile => profile.profile_id === identity.active_profile_id) ?? null
@@ -122,6 +125,11 @@ const glyphPaths: Record<string, React.ReactNode> = {
   '↻': <><path d="M20 11a8 8 0 0 0-14.6-4.4L3 9m0-6v6h6"/><path d="M4 13a8 8 0 0 0 14.6 4.4L21 15m0 6v-6h-6"/></>,
   '＋': <path d="M12 5v14M5 12h14"/>,
   '✎': <><path d="M4 16.5V20h3.5L19 8.5 15.5 5 4 16.5Z"/><path d="m13.5 7 3.5 3.5"/></>,
+  '☆': <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/>,
+  '★': <path fill="currentColor" d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/>,
+  '×': <path d="m6 6 12 12M18 6 6 18"/>,
+  '↗': <><path d="M14 5h5v5"/><path d="m19 5-9 9"/><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></>,
+  '←': <><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></>,
 };
 
 function Glyph({ children, size = 19 }: { children: string; size?: number }) {
@@ -145,7 +153,7 @@ function MultiSelect({ label, options, selected, onChange, open, onToggle }: {
       <span>{summary}</span><span className="ma-multi-chevron"><Glyph size={16}>›</Glyph></span>
     </button>
     {open && <div className="ma-multi-panel" role="group" aria-label={label}>
-      <button type="button" className="ma-multi-clear" onClick={() => onChange([])}>Любой · без ограничения</button>
+      <button type="button" className="ma-multi-clear" onClick={() => onChange([])}>Без ограничений</button>
       {options.map(option => <label className="ma-multi-option" key={option.value}>
         <input type="checkbox" checked={selected.includes(option.value)} onChange={() => onChange(selected.includes(option.value) ? selected.filter(value => value !== option.value) : [...selected, option.value])}/>
         <span>{option.label}</span>
@@ -154,7 +162,56 @@ function MultiSelect({ label, options, selected, onChange, open, onToggle }: {
   </div>;
 }
 
-export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { initData: string; csrfToken?: string; onLogout?: () => void }) {
+function SaveStar() {
+  return <span className="ma-save-star" aria-hidden="true">
+    <span><Glyph>☆</Glyph></span><span className="ma-save-fill"><Glyph>★</Glyph></span>
+  </span>;
+}
+
+function knownVacancyValue(value: string | null | undefined): value is string {
+  return !!value?.trim() && !['не указано', 'не указана', '—', '-'].includes(value.trim().toLocaleLowerCase('ru'));
+}
+
+function VacancyFacts({ item, className }: { item: CandidateVacancy; className: string }) {
+  const facts = [item.grade, item.format, item.location, item.salary].filter(knownVacancyValue);
+  return facts.length > 0 && <ul className={className}>{facts.map((value, index) => <li key={index}>{value}</li>)}</ul>;
+}
+
+function VacancyDescription({ item, sourceText, sourceLoading, titleId }: {
+  item: CandidateVacancy; sourceText: string | null; sourceLoading: boolean; titleId?: string;
+}) {
+  return <>
+    <h2 id={titleId}>{item.title}</h2>
+    {knownVacancyValue(item.company) && <p className="ma-details-company">{item.company}</p>}
+    <VacancyFacts item={item} className="ma-details-facts"/>
+    {item.tags.length > 0 && <section className="ma-detail-skills"><h3>Навыки</h3><div className="ma-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div></section>}
+    {knownVacancyValue(item.summary) && <section><h3>Краткое описание</h3><p>{item.summary}</p></section>}
+    <section className="ma-original-post"><h3>Оригинальный текст</h3><p className="ma-source-text" aria-busy={sourceLoading}>{sourceLoading ? 'Загружаем текст источника…' : sourceText || 'Оригинальный текст недоступен.'}</p></section>
+  </>;
+}
+
+function VacancyCard({ item, premium = false, id, selected, busy, onSelect, onSave }: {
+  item: CandidateVacancy; premium?: boolean; id?: string; selected: boolean; busy: boolean;
+  onSelect: (item: CandidateVacancy) => void; onSave: (item: CandidateVacancy, premium: boolean) => Promise<void>;
+}) {
+  const isSelected = selected && !premium;
+  const saveLabel = item.saved ? 'Убрать из сохранённых' : 'Сохранить вакансию';
+  return <article id={id} className={`ma-vacancy ${isSelected ? 'is-selected' : ''}`} data-selected={isSelected || undefined} onClick={event => { if (!(event.target as HTMLElement).closest('button,a,input,select')) onSelect(item); }}>
+    <button className="ma-vacancy-title" type="button" aria-pressed={isSelected} onClick={() => onSelect(item)}>{item.title}</button>
+    {(knownVacancyValue(item.company) || knownVacancyValue(item.published_at)) && <div className="ma-vacancy-identity">
+      {knownVacancyValue(item.company) && <span>{item.company}</span>}
+      {knownVacancyValue(item.published_at) && <span className="ma-vacancy-age">{formatDate(item.published_at)}</span>}
+    </div>}
+    <button className={`ma-icon-button ma-save-button ${item.saved ? 'is-saved' : ''}`} type="button" aria-label={saveLabel} title={saveLabel} disabled={busy} onClick={() => void onSave(item, premium)}><SaveStar/></button>
+    <VacancyFacts item={item} className="ma-vacancy-meta"/>
+    {knownVacancyValue(item.summary) && <p className="ma-vacancy-summary">{item.summary}</p>}
+    {item.tags.length > 0 && <div className="ma-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
+  </article>;
+}
+
+export default function LiveMiniapp({ initData, csrfToken = '', onLogout, theme, onToggleTheme }: {
+  initData: string; csrfToken?: string; onLogout?: () => void; theme: 'light' | 'dark'; onToggleTheme: () => void;
+}) {
   const api = useMemo(() => new CandidateApi(initData, csrfToken), [initData, csrfToken]);
   const [me, setMe] = useState<CandidateMe | null>(null);
   const [feed, setFeed] = useState<CandidateVacancy[]>([]);
@@ -172,6 +229,8 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const [templates, setTemplates] = useState<CandidateTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const [run, setRun] = useState<CandidateRun | null>(null);
+  const selectedRunId = useRef<string | null>(null);
+  const resultsRequest = useRef(0);
   const [runs, setRuns] = useState<CandidateRun[]>([]);
   const [results, setResults] = useState<CandidateVacancy[]>([]);
   const [olderDays, setOlderDays] = useState(7);
@@ -184,30 +243,33 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const [draftFilters, setDraftFilters] = useState<FeedFilters>({ formats: [], geography: [], vacancyLanguages: [] });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [openFeedMulti, setOpenFeedMulti] = useState<keyof FeedFilters | null>(null);
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [openMulti, setOpenMulti] = useState<'stacks' | 'grades' | 'formats' | 'geography' | 'vacancyLanguages' | null>(null);
   const [selected, setSelected] = useState<CandidateVacancy | null>(null);
-  const [sourceText, setSourceText] = useState<string | null>(null);
-  const [sourceLoading, setSourceLoading] = useState(false);
+  const detailsRef = useRef<HTMLElement | null>(null);
+  const filtersRef = useRef<HTMLElement>(null);
+  const editorRef = useRef<HTMLElement>(null);
+  const vacancyDialogRef = useRef<HTMLElement>(null);
+  const [compactFilters, setCompactFilters] = useState(false);
+  const [wideLayout, setWideLayout] = useState(false);
+  const [source, setSource] = useState<{ vacancyId: string; text: string | null } | null>(null);
+  const sourceVacancyId = selected?.id ? null : selected?.vacancy_id ?? null;
+  const sourceLoading = sourceVacancyId !== null && source?.vacancyId !== sourceVacancyId;
+  const sourceText = source?.vacancyId === sourceVacancyId ? source.text : null;
   useEffect(() => {
+    if (!sourceVacancyId) return;
     let current = true;
-    setSourceText(null);
-    if (!selected?.vacancy_id || selected.id) { setSourceLoading(false); return; }
-    setSourceLoading(true);
-    api.vacancyText(selected.vacancy_id).then(result => { if (current) setSourceText(result.text); }).catch(() => { if (current) setSourceText(null); }).finally(() => { if (current) setSourceLoading(false); });
+    const settle = (text: string | null) => {
+      if (current) setSource({ vacancyId: sourceVacancyId, text });
+    };
+    void api.vacancyText(sourceVacancyId).then(result => settle(result.text), () => settle(null));
     return () => { current = false; };
-  }, [api, selected?.vacancy_id, selected?.id]);
+  }, [api, sourceVacancyId]);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
-  const [dismissedTips, setDismissedTips] = useState<string[]>([]);
-  useEffect(() => { try { setDismissedTips(JSON.parse(localStorage.getItem('radar-dismissed-tips') || '[]')); } catch { setDismissedTips([]); } }, []);
-  const dismissTip = (id: string) => { const next = [...dismissedTips, id]; setDismissedTips(next); localStorage.setItem('radar-dismissed-tips', JSON.stringify(next)); };
-  const tips: Record<Screen, string> = { feed: 'Лента обновляется по активному профилю. Нажмите на закладку, чтобы сохранить вакансию.', saved: 'Здесь остаются вакансии, которые вы сохранили.', profiles: 'Активный профиль определяет вакансии в ленте и уведомления.', premium: 'Запустите поиск по активному профилю за последние 7 дней.' };
-  const tip = (id: string, text: string) => !dismissedTips.includes(id) && <aside className="ma-context-tip"><span className="ma-context-tip-icon">✳</span><p>{text}</p><button type="button" aria-label="Закрыть подсказку" onClick={() => dismissTip(id)}>×</button></aside>;
   const directions = me?.ai_engineering_enabled ? allDirections : bridgeDirections;
   const currentEditorProfile = me?.profiles.find(profile => profile.profile_id === editor?.profile_id);
   const editorDirections = directions.map(direction => {
@@ -370,7 +432,9 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   }, [loading, syncFeedProfile]);
 
   const refreshRun = useCallback(async (id: string) => {
+    const request = ++resultsRequest.current;
     const [nextRun, nextResults] = await Promise.all([api.run(id), api.results(id)]);
+    if (selectedRunId.current !== id || resultsRequest.current !== request) return;
     setRun(nextRun);
     setRuns(current => [nextRun, ...current.filter(item => item.id !== nextRun.id)]);
     setResults(nextResults.items);
@@ -378,7 +442,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
   const refreshRuns = useCallback(async () => {
     const data = await api.runs();
     setRuns(data.items);
-    setRun(current => current ? data.items.find(item => item.id === current.id) ?? current : data.items[0] ?? null);
+    setRun(current => current ? data.items.find(item => item.id === current.id) ?? current : data.items.find(item => item.id === selectedRunId.current) ?? null);
   }, [api]);
   const hasActiveRun = runs.some(item => ['queued', 'running'].includes(item.status));
 
@@ -394,6 +458,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
         setTemplates(availableTemplates.items);
         setSelectedTemplate(availableTemplates.items[0]?.id ?? '');
         setRuns(runs.items);
+        selectedRunId.current = runs.items[0]?.id ?? null;
         setRun(runs.items[0] ?? null);
         setOlderDays(settings.older_days);
         setMaxOlderDays(settings.max_older_days);
@@ -401,12 +466,14 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
         if (profile) await refreshFeed('all');
       })
       .catch(reason => { if (!cancelled) { report(reason); setLoading(false); } });
-    return () => { cancelled = true; if (feedRetry.current) clearTimeout(feedRetry.current); feedRequest.current += 1; };
+    return () => { cancelled = true; selectedRunId.current = null; resultsRequest.current += 1; if (feedRetry.current) clearTimeout(feedRetry.current); feedRequest.current += 1; };
   }, [api, clearFeed]);
 
   useEffect(() => {
     if (!run?.id) return;
-    void api.results(run.id).then(data => setResults(data.items)).catch(report);
+    const id = run.id;
+    const request = ++resultsRequest.current;
+    void api.results(id).then(data => { if (selectedRunId.current === id && resultsRequest.current === request) setResults(data.items); }).catch(reason => { if (selectedRunId.current === id && resultsRequest.current === request) report(reason); });
     if (!['queued', 'running'].includes(run.status)) return;
     return startVisiblePoll(() => refreshRun(run.id).catch(report), 10000);
   }, [api, run?.id, run?.status, refreshRun]);
@@ -422,19 +489,46 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     }
   }, [me, editor]);
   useEffect(() => {
-    const stored = window.localStorage.getItem('miniapp-live-theme');
-    if (stored === 'dark' || stored === 'light') setTheme(stored);
-    else setTheme('dark');
+    const update = () => { setWideLayout(window.innerWidth > 1100); setCompactFilters(window.innerWidth <= 700); };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
   }, []);
-  useEffect(() => { window.localStorage.setItem('miniapp-live-theme', theme); }, [theme]);
+  useEffect(() => {
+    const telegramWindow = window as typeof window & { Telegram?: { WebApp?: { BackButton?: TelegramBackButton } } };
+    const bridge = telegramWindow.Telegram?.WebApp?.BackButton;
+    if (!bridge) return;
+    const onBack = () => {
+      if (selected && !wideLayout) setSelected(null);
+      else if (filtersOpen) setFiltersOpen(false);
+      else if (screen !== 'feed') setScreen('feed');
+    };
+    if (selected && !wideLayout || filtersOpen || screen !== 'feed') {
+      bridge.show();
+      bridge.onClick(onBack);
+    } else bridge.hide();
+    return () => bridge.offClick(onBack);
+  }, [selected?.vacancy_id, selected?.id, wideLayout, filtersOpen, screen]);
+  const closeDetails = useCallback(() => setSelected(null), []);
+  const closeFilters = useCallback(() => { setFiltersOpen(false); setOpenFeedMulti(null); }, []);
+  const closeEditor = useCallback(() => setEditor(null), []);
+  usePanelFocus(detailsRef, !!selected && screen === 'feed' && !wideLayout, closeDetails);
+  usePanelFocus(filtersRef, filtersOpen, closeFilters, compactFilters);
+  usePanelFocus(editorRef, !!editor, me?.profiles.length ? closeEditor : undefined);
+  usePanelFocus(vacancyDialogRef, !!selected && screen !== 'feed', closeDetails);
 
   const openScreen = (next: Screen) => {
+    if (next !== screen) {
+      setSelected(null);
+      setFiltersOpen(false);
+      setOpenFeedMulti(null);
+    }
     setScreen(next);
     setMobileMenu(false);
     setError('');
     if (next === 'saved') void refreshSaved().catch(report);
     if (next === 'premium') void refreshTemplates().catch(report);
-    if (typeof window.scrollTo === 'function' && !navigator.userAgent.includes('jsdom')) window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window.scrollTo === 'function' && !navigator.userAgent.includes('jsdom')) window.scrollTo({ top: 0, behavior: 'instant' });
   };
   const chooseBucket = (next: Bucket) => {
     selectedFeedOptions.current.bucket = next;
@@ -443,6 +537,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     setError('');
     setFeed([]);
     setFeedTotal(0);
+    setSelected(null);
     setFeedState('updating');
     void refreshFeed(next).catch(report);
   };
@@ -508,7 +603,12 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
       else if (premium && run && vacancy.id) await api.savePremium(run.id, vacancy.id);
       else await api.save(id);
       await Promise.all([refreshSaved(), refreshFeed(bucket)]);
-      if (premium && run) setResults((await api.results(run.id)).items);
+      if (premium && run) {
+        const id = run.id;
+        const request = ++resultsRequest.current;
+        const updated = await api.results(id);
+        if (selectedRunId.current === id && resultsRequest.current === request) setResults(updated.items);
+      }
       setSelected(current => current && (current.vacancy_id ?? current.id) === id ? { ...current, saved: !current.saved } : current);
       showToast(vacancy.saved ? 'Убрано из сохранённых' : 'Вакансия сохранена');
     } catch (reason) { report(reason); }
@@ -520,6 +620,8 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     try {
       const intent = `web-${crypto.randomUUID()}`;
       const started = await api.startRun(selectedTemplate, intent);
+      selectedRunId.current = started.id;
+      resultsRequest.current += 1;
       setRun(started);
       setRuns(current => [started, ...current.filter(item => item.id !== started.id)]);
       setResults([]);
@@ -531,6 +633,7 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
     if (!run) return;
     try {
       const cancelled = await api.cancelRun(run.id);
+      if (selectedRunId.current !== cancelled.id) return;
       setRun(cancelled);
       setRuns(current => [cancelled, ...current.filter(item => item.id !== cancelled.id)]);
       showToast('Поиск отменён');
@@ -542,70 +645,86 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
       if (feedNextCursor) await refreshFeed(bucket, feedFilters, 0, feedNextCursor);
     } catch (reason) { report(reason); }
   };
-  const filteredFeed = feed.filter(item => `${item.title} ${item.company} ${item.tags.join(' ')}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')));
+  const filteredFeed = useMemo(() => {
+    const normalized = query.toLocaleLowerCase('ru');
+    if (!normalized) return feed;
+    return feed.filter(item => `${item.title} ${item.company} ${item.tags.join(' ')}`.toLocaleLowerCase('ru').includes(normalized));
+  }, [feed, query]);
+  useEffect(() => {
+    if (!wideLayout || screen !== 'feed' || !filteredFeed.length) return;
+    if (!selected || !filteredFeed.some(item => item.vacancy_id === selected.vacancy_id)) setSelected(filteredFeed[0]);
+  }, [wideLayout, screen, filteredFeed, selected]);
   const statusText = run?.status === 'queued' ? 'В очереди' : run?.status === 'running' ? premiumPhases[run.phase ?? ''] ?? 'Идёт поиск' : run?.status === 'completed' ? 'Поиск завершён' : run?.status === 'cancelled' ? 'Поиск отменён' : run?.status === 'completed_with_errors' ? 'Завершён с ошибками' : run?.status === 'failed' ? 'Ошибка поиска' : 'Поиск не запущен';
   const isRunActive = !!run && ['queued', 'running'].includes(run.status);
   const runStatusTone = run?.status === 'completed' ? 'success' : run?.status === 'completed_with_errors' || run?.status === 'failed' ? 'error' : run?.status === 'cancelled' ? 'muted' : 'active';
   const runMetrics = run?.metrics ?? {};
   const runDate = (value?: string) => value && !Number.isNaN(new Date(value).getTime()) ? new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Время неизвестно';
 
-  function VacancyCard({ item, premium = false }: { item: CandidateVacancy; premium?: boolean }) {
-    const initial = (item.company || 'В')[0].toUpperCase();
-    return <article className="ma-vacancy">
-      <div className="ma-vacancy-top"><div className="ma-company-icon ma-mint">{initial}</div><div className="ma-vacancy-identity"><span>{item.company || 'Компания'}</span><span className="ma-vacancy-age">{formatDate(item.published_at)}</span></div><button className={`ma-icon-button ma-save-button ${item.saved ? 'is-saved' : ''}`} type="button" aria-label={item.saved ? 'Убрать из сохранённых' : 'Сохранить вакансию'} disabled={busy} onClick={() => void toggleSaved(item, premium)}><Glyph>♧</Glyph></button></div>
-      <button className="ma-vacancy-title" type="button" onClick={() => setSelected(item)}>{item.title}</button>
-      <div className="ma-vacancy-meta"><span>{item.salary}</span>{item.format && <><i/><span>{item.format}</span></>}{item.location && <><i/><span>{item.location}</span></>}</div>
-      {item.summary && <p className="ma-vacancy-summary">{item.summary}</p>}
-      <div className="ma-vacancy-bottom"><div className="ma-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div><button className="ma-open-button" type="button" aria-label={`Открыть ${item.title}`} onClick={() => setSelected(item)}><Glyph>→</Glyph></button></div>
-    </article>;
-  }
 
-  if (loading) return <div className="miniapp ma-live-loading ma-orbit-splash"><div className="ma-splash-mark"><OrbitMark size={92} animated/></div><span>RADAR</span><p>Загружаем вакансии</p></div>;
-  if (!me) return <div className="miniapp ma-live-loading"><strong>Не удалось открыть Mini App</strong><p>{error || 'Откройте приложение заново через бот в Telegram.'}</p><button className="ma-primary-button" type="button" onClick={() => window.location.reload()}>Повторить</button></div>;
+  if (loading) return <CandidateLoading theme={theme} message="Загружаем вакансии"/>;
+  if (!me) return <div className="miniapp ma-live-loading" data-theme={theme}><strong>Не удалось открыть Mini App</strong><p>{error || 'Откройте приложение заново через бот в Telegram.'}</p><button className="ma-primary-button" type="button" onClick={() => window.location.reload()}>Повторить</button></div>;
 
-  return <div className="miniapp" data-theme={theme} data-onboarding={me.profiles.length === 0 ? 'true' : undefined}><div className="ma-app">
+  return <div className="miniapp"
+    onKeyDownCapture={event => { if (event.key === 'Enter' || event.key === ' ' || event.key === 'Escape') event.currentTarget.dataset.keyboardMotion = 'true'; }}
+    onPointerDownCapture={event => { delete event.currentTarget.dataset.keyboardMotion; }}
+    data-theme={theme} data-onboarding={me.profiles.length === 0 ? 'true' : undefined}><div className="ma-app" inert={!!editor || !!selected && screen !== 'feed'}>
     <aside className={`ma-sidebar ${mobileMenu ? 'ma-sidebar-open' : ''}`} aria-label="Навигация">
       <div className="ma-brand"><OrbitMark size={39}/><div><strong>radar<span className="ma-brand-dot">.</span></strong><small>вакансии для вас</small></div></div>
-      <div className="ma-sidebar-section-label">НАВИГАЦИЯ</div>
-      <nav className="ma-nav" aria-label="Навигация">{navigation.map(item => <button key={item.id} type="button" className={`ma-nav-item ${screen === item.id ? 'active' : ''}`} onClick={() => openScreen(item.id)}><Glyph>{item.icon}</Glyph><span>{item.label}</span>{item.id === 'saved' && saved.length > 0 && <em>{saved.length}</em>}</button>)}</nav>
+
+      <nav className="ma-nav" aria-label="Навигация">{navigation.map(item => <button key={item.id} type="button" className={`ma-nav-item ${screen === item.id ? 'active' : ''}`} aria-current={screen === item.id ? 'page' : undefined} onClick={() => openScreen(item.id)}><Glyph>{item.icon}</Glyph><span>{item.label}</span>{item.id === 'saved' && saved.length > 0 && <em>{saved.length}</em>}</button>)}</nav>
       <div className="ma-sidebar-spacer"/>
 
       <div className="ma-sidebar-footer"><div className="ma-avatar">{(me.user.first_name || 'U')[0].toUpperCase()}</div><div><strong>{me.user.first_name || 'Пользователь'}</strong><small>Candidate Bot</small></div></div>
     </aside>
-    <main className="ma-main"><header className="ma-topbar"><button className="ma-mobile-menu ma-icon-button" type="button" aria-label="Открыть меню" onClick={() => setMobileMenu(value => !value)}><Glyph>☰</Glyph></button><div className="ma-breadcrumb"><span>Рабочее пространство</span><Glyph size={13}>›</Glyph><strong>{navigation.find(item => item.id === screen)?.label}</strong></div><div className="ma-topbar-actions"><span className="ma-demo-label"><span/> СВЯЗАНО С БОТОМ</span><button className="ma-theme-button" type="button" aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'} onClick={() => setTheme(value => value === 'light' ? 'dark' : 'light')}><Glyph>{theme === 'light' ? '☾' : '☀'}</Glyph></button>{onLogout && <button className="ma-logout-button" type="button" onClick={onLogout}>Выйти</button>}<span className="ma-top-avatar">{(me.user.first_name || 'U')[0].toUpperCase()}</span></div></header>
+    <main className="ma-main"><header className="ma-topbar"><button className="ma-mobile-menu ma-icon-button" type="button" aria-label="Открыть меню" aria-expanded={mobileMenu} onClick={() => setMobileMenu(value => !value)}><Glyph>☰</Glyph></button><div className="ma-breadcrumb"><strong>{navigation.find(item => item.id === screen)?.label}</strong></div><div className="ma-topbar-actions"><button className="ma-theme-button" type="button" aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'} onClick={onToggleTheme}><Glyph>{theme === 'light' ? '☾' : '☀'}</Glyph></button>{onLogout && <button className="ma-logout-button" type="button" onClick={onLogout}>Выйти</button>}</div></header>
       <div className="ma-content" key={screen}>{error && <div className="ma-live-error" role="alert"><span>{error}</span><button type="button" aria-label="Закрыть ошибку" onClick={() => setError('')}>×</button></div>}
         {screen === 'feed' && <>
-          <div className="ma-section-heading ma-feed-heading"><div><span className="ma-overline">ВАКАНСИИ</span><h2>Подходящие вакансии <span className="ma-heading-count" aria-label={feedTotalIsFinal ? `${feedTotal} вакансий` : `Предварительно найдено ${feedTotal}`}>{feedTotalIsFinal ? feedTotal : `${feedTotal}…`}</span></h2><p>Профиль <button type="button" onClick={() => openScreen('profiles')}><span>{active?.name ?? 'не выбран'}</span> ›</button></p></div><button className="ma-text-action" type="button" aria-label="Обновить вакансии" onClick={() => void (feedContext.current && !feedNeedsSync.current ? refreshFeed() : syncFeedProfile()).catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
-          {tip('feed', tips.feed)}<div className="ma-feed-toolbar"><div className="ma-filters" role="tablist" aria-label="Период вакансий">{([['all', 'Для меня'], ['new', 'Новые · 24 ч'], ['older', 'Ранее'], ['undated', 'Без даты']] as const).map(([id, label]) => <button key={id} role="tab" aria-selected={bucket === id} type="button" className={bucket === id ? 'selected' : ''} onClick={() => chooseBucket(id)}>{label}</button>)}</div><label className="ma-search-box"><Glyph size={16}>⌕</Glyph><input aria-label="Поиск по текущей выдаче" placeholder="Поиск в выдаче" value={query} onChange={event => setQuery(event.target.value)}/></label><button type="button" className="ma-feed-filter-button" aria-expanded={filtersOpen} onClick={() => { setDraftFilters(feedFilters); setFiltersOpen(value => !value); }}>Фильтры {Object.values(feedFilters).flat().length > 0 && `· ${Object.values(feedFilters).flat().length}`}</button></div>
-          {filtersOpen && <section className="ma-feed-filter-panel" aria-label="Фильтры выдачи"><div className="ma-feed-filter-fields">{([['formats', 'Формат работы'], ['geography', 'Регион'], ['vacancyLanguages', 'Язык вакансии']] as const).map(([key, label]) => <MultiSelect key={key} label={label} options={filterOptions[key]} selected={draftFilters[key]} onChange={values => setDraftFilters(current => ({ ...current, [key]: values }))} open={openFeedMulti === key} onToggle={() => setOpenFeedMulti(current => current === key ? null : key)}/>)}</div><div className="ma-feed-filter-actions"><button type="button" onClick={() => setDraftFilters({ formats: [], geography: [], vacancyLanguages: [] })}>Сбросить</button><button type="button" className="ma-primary-button" onClick={() => { selectedFeedOptions.current.filters = draftFilters; setFeedFilters(draftFilters); if (feedNeedsSync.current) { setFiltersOpen(false); setOpenFeedMulti(null); return; } setFeed([]); setFeedTotal(0); setFeedState('updating'); setFiltersOpen(false); setOpenFeedMulti(null); void refreshFeed(bucket, draftFilters).catch(report); }}>Показать вакансии</button></div><p>Фильтры действуют только в этой выдаче и не меняют профиль.</p></section>}
+          <div className="ma-section-heading ma-feed-heading"><div><h1>Подходящие вакансии <span className="ma-heading-count" aria-label={feedTotalIsFinal ? `${feedTotal} вакансий` : `Предварительно найдено ${feedTotal}`}>{feedTotalIsFinal ? feedTotal : `${feedTotal}…`}</span></h1></div><button className="ma-text-action" type="button" aria-label="Обновить вакансии" onClick={() => void (feedContext.current && !feedNeedsSync.current ? refreshFeed() : syncFeedProfile()).catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
+          <section className="ma-active-profile-strip" aria-label="Активный профиль и параметры подбора"><div className="ma-active-profile-copy" key={active?.profile_id}><span className="ma-profile-label">Активный профиль</span><strong>{active?.name ?? 'не выбран'}</strong><span>{active ? `${directionLabel(active.direction_id)} · ${roleLabel(active.role_id)}` : 'Создайте профиль для персональной ленты.'}</span></div><div className="ma-active-profile-filters">{active && <>{(active.preferences.seniority ?? []).map(value => <span key={`grade-${value}`}>{value[0]?.toLocaleUpperCase('ru')}{value.slice(1)}</span>)}{(active.preferences.stacks ?? []).map(value => <span key={`stack-${value}`}>{stackLabel(value)}</span>)}{(active.preferences.formats ?? []).map(value => <span key={`format-${value}`}>{filterOptions.formats.find(option => option.value === value)?.label ?? value}</span>)}{(active.preferences.geography ?? []).map(value => <span key={`region-${value}`}>{filterOptions.geography.find(option => option.value === value)?.label ?? value}</span>)}{(active.preferences.vacancy_languages ?? []).map(value => <span key={`lang-${value}`}>{filterOptions.vacancyLanguages.find(option => option.value === value)?.label ?? value}</span>)}{(active.preferences.required_skills ?? []).map(value => <span key={`required-${value}`}>{value}</span>)}{(active.preferences.excluded_skills ?? []).map(value => <span key={`excluded-${value}`}>Исключаем: {value}</span>)}{!(active.preferences.seniority?.length || active.preferences.stacks?.length || active.preferences.formats?.length || active.preferences.geography?.length || active.preferences.vacancy_languages?.length || active.preferences.required_skills?.length || active.preferences.excluded_skills?.length) && <span>Без ограничений в профиле</span>}</>}</div><button type="button" className="ma-profile-edit-link" onClick={() => openScreen('profiles')}>Настроить профиль</button></section>
+          <div className="ma-feed-layout"><section className="ma-feed-listing" aria-label="Подходящие вакансии">
+          <div className="ma-feed-controls"><div className="ma-feed-toolbar"><div className="ma-filters" role="tablist" aria-label="Период вакансий" onKeyDown={event => {
+            const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]'));
+            const index = tabs.indexOf(event.target as HTMLButtonElement);
+            const target = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+              event.key === 'ArrowRight' ? (index + 1) % tabs.length :
+              event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : -1;
+            if (target >= 0) { event.preventDefault(); tabs[target]?.focus(); }
+          }}>{([['all', 'Все'], ['new', 'Новые · 24 ч'], ['older', 'Ранее'], ['undated', 'Без даты']] as const).map(([id, label]) => <button key={id} role="tab" aria-selected={bucket === id} tabIndex={bucket === id ? 0 : -1} type="button" className={bucket === id ? 'selected' : ''} onClick={() => chooseBucket(id)}>{label}</button>)}</div><label className="ma-search-box"><Glyph size={16}>⌕</Glyph><input aria-label="Поиск по текущей выдаче" placeholder="Поиск в выдаче" value={query} onChange={event => setQuery(event.target.value)}/></label><button type="button" className="ma-feed-filter-button" aria-expanded={filtersOpen} aria-haspopup={compactFilters ? 'dialog' : undefined} aria-controls={filtersOpen ? 'ma-feed-filter-panel' : undefined} onClick={() => { setDraftFilters(feedFilters); setFiltersOpen(value => !value); }}>Фильтры {Object.values(feedFilters).flat().length > 0 && `· ${Object.values(feedFilters).flat().length}`}</button></div>
+          <MotionPresence>{filtersOpen && <><button className="ma-filter-scrim" type="button" tabIndex={-1} aria-hidden="true" aria-label="Закрыть фильтры" onClick={() => setFiltersOpen(false)}/><section ref={filtersRef} id="ma-feed-filter-panel" tabIndex={-1} className="ma-feed-filter-panel" role={compactFilters ? 'dialog' : 'region'} aria-modal={compactFilters ? true : undefined} aria-label="Фильтры выдачи"><div className="ma-filter-sheet-heading"><strong>Фильтры ленты</strong><button className="ma-icon-button" type="button" aria-label="Закрыть фильтры" data-initial-focus onClick={closeFilters}><Glyph>×</Glyph></button></div><div className="ma-feed-filter-fields">{([['formats', 'Формат работы'], ['geography', 'Регион'], ['vacancyLanguages', 'Язык вакансии']] as const).map(([key, label]) => <MultiSelect key={key} label={label} options={filterOptions[key]} selected={draftFilters[key]} onChange={values => setDraftFilters(current => ({ ...current, [key]: values }))} open={openFeedMulti === key} onToggle={() => setOpenFeedMulti(current => current === key ? null : key)}/>)}</div><div className="ma-feed-filter-actions"><button type="button" onClick={() => setDraftFilters({ formats: [], geography: [], vacancyLanguages: [] })}>Сбросить</button><button type="button" className="ma-primary-button" onClick={() => { selectedFeedOptions.current.filters = draftFilters; setFeedFilters(draftFilters); if (feedNeedsSync.current) { setFiltersOpen(false); setOpenFeedMulti(null); return; } setFeed([]); setFeedTotal(0); setSelected(null); setFeedState('updating'); setFiltersOpen(false); setOpenFeedMulti(null); void refreshFeed(bucket, draftFilters).catch(report); }}>Показать вакансии</button></div><p>Действуют только в ленте. Профиль и уведомления не меняются.</p></section></>}</MotionPresence></div>
           {bucket === 'older' && <div className="ma-live-period"><label htmlFor="ma-older-days">Показать за последние</label><select id="ma-older-days" value={olderDays} onChange={event => void updateOlderDays(Number(event.target.value))}>{[3, 7, 14, 30, olderDays].filter((days, index, all) => days <= maxOlderDays && all.indexOf(days) === index).sort((a, b) => a - b).map(days => <option key={days} value={days}>{days} дней</option>)}</select></div>}
-          {feedState === 'updating' && active && feed.length === 0 ? <div className="ma-feed-updating" role="status" aria-live="polite"><span className="ma-pulse-dot"/> Обновляем вакансии для активного профиля…{feedProgress.total > 0 && ` Обработано ${feedProgress.processed} из ${feedProgress.total}.`}</div> : null}
-          {filteredFeed.length > 0 && <div className="ma-vacancy-grid">{filteredFeed.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div>}
-          {feedState === 'ready' && !filteredFeed.length ? <div className="ma-empty"><span><Glyph size={26}>⌕</Glyph></span><h3>Пока нет вакансий по этим условиям</h3><p>{active ? 'Попробуй другой период или дождись новых совпадений.' : me.profiles.length ? 'Выбери активный профиль.' : 'Сначала создай активный профиль.'}</p><button type="button" onClick={() => openScreen('profiles')}>Мои профили →</button></div> : null}
+          {filteredFeed.length > 0 && <div className="ma-vacancy-grid" role="list">{filteredFeed.map((item, index) => <div role="listitem" key={item.vacancy_id} onKeyDown={event => { if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return; event.preventDefault(); const next = filteredFeed[index + (event.key === 'ArrowDown' ? 1 : -1)]; if (next) { setSelected(next); document.getElementById(`vacancy-${next.vacancy_id}`)?.querySelector<HTMLButtonElement>('button.ma-vacancy-title')?.focus(); } }}><VacancyCard selected={selected?.vacancy_id === item.vacancy_id} busy={busy} onSelect={setSelected} onSave={toggleSaved} item={item} id={`vacancy-${item.vacancy_id}`}/></div>)}</div>}
+          {feedState === 'updating' && active ? <div className={`ma-feed-updating ${feed.length ? 'is-partial' : ''}`} role={feed.length ? 'note' : 'status'} aria-live="polite"> {feed.length ? 'Показываем подтверждённые совпадения, подбор ещё обновляется.' : `Обновляем подбор для профиля «${active.name}».`}{feedProgress.total > 0 && ` Обработано ${feedProgress.processed} из ${feedProgress.total}.`}</div> : null}
+          {feedState === 'ready' && !filteredFeed.length ? <div className="ma-empty"><span><Glyph size={26}>⌕</Glyph></span><h3>Пока нет вакансий по этим условиям</h3><p>{active ? 'Попробуйте другой период или измените фильтры.' : me.profiles.length ? 'Выбери активный профиль.' : 'Сначала создай активный профиль.'}</p><button type="button" onClick={() => openScreen('profiles')}>Мои профили →</button></div> : null}
           {feedState === 'ready' && feedNextCursor && <button className="ma-live-more" type="button" onClick={() => void loadMore()}>Показать ещё</button>}
-          <div className="ma-feed-note"><Glyph size={15}>ⓘ</Glyph> В ленте только подтверждённые совпадения активного профиля.</div>
+
+          </section><aside ref={detailsRef} tabIndex={selected && !wideLayout ? -1 : undefined} aria-hidden={!wideLayout && !selected || undefined} className={`ma-details-panel ${selected ? 'is-open' : ''}`} role={wideLayout ? 'region' : 'dialog'} aria-modal={wideLayout ? undefined : selected ? 'true' : undefined} aria-label="Подробности вакансии">
+            <MotionPresence retain={!wideLayout && feed.length > 0}>{selected && <div className="ma-details-surface"><header className="ma-details-header"><button className="ma-details-back" type="button" data-initial-focus onClick={() => setSelected(null)}><Glyph size={17}>←</Glyph><span>{wideLayout ? 'Снять выбор' : 'К списку'}</span></button></header>
+              <div className="ma-details-scroll" tabIndex={0} role="region" aria-label="Текст вакансии" key={selected.vacancy_id}>
+                <VacancyDescription item={selected} sourceText={sourceText} sourceLoading={sourceLoading}/>
+              </div><footer className="ma-details-actions"><button className={`ma-secondary-button ${selected.saved ? 'is-saved' : ''}`} type="button" disabled={busy} onClick={() => void toggleSaved(selected, !!selected.id)}><SaveStar/>{selected.saved ? 'Сохранено' : 'Сохранить'}</button>{selected.post_link?.startsWith('https://') && <a className="ma-primary-button" href={selected.post_link} target="_blank" rel="noreferrer">Открыть источник</a>}</footer></div>}</MotionPresence>{!selected && wideLayout && <div className="ma-details-empty"><span>Выберите вакансию в списке</span></div>}
+          </aside></div>
         </>}
-        {screen === 'saved' && <><section className="ma-page-heading"><div><span className="ma-overline">АРХИВ</span><h1>Сохранённые <span className="ma-heading-count">{saved.length}</span></h1><p>Вакансии останутся здесь при переключении профиля.</p></div><span className="ma-heading-decoration"><Glyph size={25}>♧</Glyph></span></section>{saved.length ? <div className="ma-vacancy-grid">{saved.map(item => <VacancyCard key={item.vacancy_id} item={item}/>)}</div> : <div className="ma-empty"><span><Glyph size={27}>♧</Glyph></span><h3>Здесь пока пусто</h3><p>Нажми на закладку у интересной вакансии.</p><button type="button" onClick={() => openScreen('feed')}>Смотреть вакансии →</button></div>}</>}
-        {screen === 'profiles' && <><section className="ma-page-heading"><div><span className="ma-overline">НАСТРОЙКИ</span><h1>Мои профили</h1><p>Для ленты и уведомлений активным может быть только один профиль.</p></div><button className="ma-primary-button" type="button" onClick={() => setEditor(initialEditor())}><Glyph size={19}>＋</Glyph> Новый профиль</button></section><div className="ma-profile-list">{me.profiles.map(profile => <article className={`ma-profile-card ${profile.is_active ? 'is-active' : ''}`} key={profile.profile_id}><div className="ma-profile-leading"><div className="ma-profile-icon"><Glyph size={22}>♙</Glyph></div><div><div className="ma-profile-title-row"><h2>{profile.name}</h2>{profile.is_active && <span className="ma-active-badge"><span/> Активный</span>}</div><p>{directionLabel(profile.direction_id)} · {roleLabel(profile.role_id)}</p></div></div><div className="ma-profile-chips"><span>{profile.preferences.seniority?.length ? profile.preferences.seniority.map(grade => grade[0].toUpperCase() + grade.slice(1)).join(', ') : 'Любой грейд'}</span>{(profile.preferences.stacks ?? []).length > 0 && <span>{profile.preferences.stacks?.map(stackLabel).join(', ')}</span>}{(profile.preferences.required_skills ?? []).slice(0, 3).map(skill => <span key={skill}>{skill}</span>)}<span>{deliveryLabels[profile.preferences.delivery_mode ?? 'immediate']}</span></div><div className="ma-profile-actions"><button type="button" className="ma-profile-edit" onClick={() => setEditor(editorFrom(profile))}><Glyph size={16}>✎</Glyph> Изменить</button>{!profile.is_active && <button type="button" className="ma-profile-activate" disabled={busy} onClick={() => void activateProfile(profile.profile_id)}>Сделать активным →</button>}</div></article>)}</div>{me.profiles.length === 0 && <div className="ma-empty"><span><Glyph size={27}>♙</Glyph></span><h3>Создай первый профиль</h3><p>Выбери направление, роль и навыки, чтобы получить личную ленту.</p><button type="button" onClick={() => setEditor(initialEditor())}>Создать профиль →</button></div>}</>}
+        {screen === 'saved' && <><section className="ma-page-heading"><div><h1>Сохранённые <span className="ma-heading-count">{saved.length}</span></h1></div></section>{saved.length ? <div className="ma-vacancy-grid">{saved.map(item => <VacancyCard selected={selected?.vacancy_id === item.vacancy_id} busy={busy} onSelect={setSelected} onSave={toggleSaved} key={item.vacancy_id} item={item}/>)}</div> : <div className="ma-empty"><h3>Нет сохранённых вакансий</h3><p>Нажмите на звезду рядом с вакансией, чтобы сохранить её.</p><button type="button" onClick={() => openScreen('feed')}>Смотреть вакансии →</button></div>}</>}
+        {screen === 'profiles' && <><section className="ma-page-heading"><div><h1>Мои профили</h1><p>Для ленты и уведомлений активным может быть только один профиль.</p></div><button className="ma-primary-button" type="button" onClick={() => setEditor(initialEditor())}><Glyph size={19}>＋</Glyph> Новый профиль</button></section><div className="ma-profile-list">{me.profiles.map(profile => <article className={`ma-profile-card ${profile.is_active ? 'is-active' : ''}`} key={profile.profile_id}><div className="ma-profile-leading"><div><div className="ma-profile-title-row"><h2>{profile.name}</h2>{profile.is_active && <span className="ma-active-badge">Активный</span>}</div><p>{directionLabel(profile.direction_id)} · {roleLabel(profile.role_id)}</p></div></div><div className="ma-profile-chips"><span>{profile.preferences.seniority?.length ? profile.preferences.seniority.map(grade => grade[0].toUpperCase() + grade.slice(1)).join(', ') : 'Любой грейд'}</span>{(profile.preferences.stacks ?? []).length > 0 && <span>{profile.preferences.stacks?.map(stackLabel).join(', ')}</span>}{(profile.preferences.required_skills ?? []).slice(0, 3).map(skill => <span key={skill}>{skill}</span>)}<span>{deliveryLabels[profile.preferences.delivery_mode ?? 'immediate']}</span></div><div className="ma-profile-actions"><button type="button" className="ma-profile-edit" onClick={() => setEditor(editorFrom(profile))}><Glyph size={16}>✎</Glyph> Изменить</button>{!profile.is_active && <button type="button" className="ma-profile-activate" disabled={busy} onClick={() => void activateProfile(profile.profile_id)}>Сделать активным →</button>}</div></article>)}</div>{me.profiles.length === 0 && <div className="ma-empty"><span><Glyph size={27}>♙</Glyph></span><h3>Создай первый профиль</h3><p>Выбери направление, роль и навыки, чтобы получить личную ленту.</p><button type="button" onClick={() => setEditor(initialEditor())}>Создать профиль →</button></div>}</>}
         {screen === 'premium' && <>
           <section className="ma-page-heading ma-premium-heading">
-            <div><span className="ma-overline">TELEGRAM</span><h1>Premium поиск</h1><p>Запускай поиск по активному профилю и следи за каждым этапом.</p></div>
-            <span className="ma-premium-icon"><Glyph size={23}>✦</Glyph></span>
+            <div><h1>Premium поиск</h1><p>Поиск по истории каналов Telegram.</p></div>
+
           </section>
           <div className="ma-premium-workspace">
             <div className="ma-premium-main">
               <section className="ma-premium-card">
-                <div className="ma-premium-card-heading"><div><span className="ma-overline">НОВЫЙ ЗАПУСК</span><h2>Настройки поиска</h2></div><span className="ma-run-limit">7 дней <i/> до 50 совпадений</span></div>
+                <div className="ma-premium-card-heading"><div><h2>Настройки поиска</h2></div></div>
                 <div className="ma-premium-fields">
-                  <div><label>Активный профиль</label><button type="button" className="ma-input-button" onClick={() => openScreen('profiles')}><span className="ma-input-profile"><Glyph size={17}>♙</Glyph>{active?.name ?? 'Выбери профиль'}</span><Glyph size={17}>›</Glyph></button></div>
+                  <div><label id="ma-premium-profile-label">Активный профиль</label><button type="button" className="ma-input-button" aria-labelledby="ma-premium-profile-label ma-premium-profile-name" onClick={() => openScreen('profiles')}><span className="ma-input-profile"><Glyph size={17}>♙</Glyph><span id="ma-premium-profile-name">{active?.name ?? 'Выберите профиль'}</span></span><Glyph size={17}>›</Glyph></button></div>
                   <div><label htmlFor="ma-live-template">Шаблон запроса</label><select id="ma-live-template" value={selectedTemplate} onChange={event => setSelectedTemplate(event.target.value)} disabled={!templates.length}>{templates.length ? templates.map(item => <option key={item.id} value={item.id}>{item.label}</option>) : <option value="">Нет шаблонов</option>}</select></div>
                 </div>
-                <div className="ma-query-preview"><span>ПОИСКОВЫЙ ЗАПРОС</span><strong>{templates.find(item => item.id === selectedTemplate)?.query ?? 'Выбери активный профиль'}</strong></div>
-                <div className="ma-premium-action-row"><button className="ma-primary-button" type="button" disabled={!active || !me.premium_enabled || !selectedTemplate || busy || hasActiveRun} onClick={() => void startPremium()}><Glyph>✦</Glyph> Запустить поиск</button><span>{!me.premium_enabled ? 'Premium поиск сейчас недоступен.' : hasActiveRun ? 'Дождись завершения текущего прохода.' : 'Используется снимок активного профиля на момент запуска.'}</span></div>
+                <div className="ma-query-preview"><span>Запрос</span><strong>{templates.find(item => item.id === selectedTemplate)?.query ?? (active ? 'Нет доступных шаблонов' : 'Выберите активный профиль')}</strong></div>
+                <div className="ma-premium-action-row"><button className="ma-primary-button" type="button" disabled={!active || !me.premium_enabled || !selectedTemplate || busy || hasActiveRun} onClick={() => void startPremium()}><Glyph>✦</Glyph> Запустить поиск</button><span>{!me.premium_enabled ? 'Premium поиск сейчас недоступен.' : hasActiveRun ? 'Дождитесь окончания текущего поиска.' : 'Поиск использует настройки профиля на момент запуска.'}</span></div>
               </section>
 
               {run ? <section className="ma-search-progress-card" aria-labelledby="ma-run-title">
-                <div className="ma-run-header"><div><span className="ma-overline">ТЕКУЩИЙ ЗАПУСК</span><h2 id="ma-run-title">{run.query || 'Поиск вакансий'}</h2><p>Запущен {runDate(run.created_at)}</p></div><div className="ma-run-header-actions"><span className={`ma-run-status is-${runStatusTone}`}><i/>{statusText}</span><button className="ma-text-action" type="button" aria-label="Обновить статус" onClick={() => void refreshRun(run.id).catch(report)}><Glyph size={17}>↻</Glyph></button></div></div>
+                <div className="ma-run-header"><div><h2 id="ma-run-title">{run.query || 'Поиск вакансий'}</h2><p>Запущен {runDate(run.created_at)}</p></div><div className="ma-run-header-actions"><span className={`ma-run-status is-${runStatusTone}`}><i/><span className="ma-run-phase" role="status">{statusText}</span></span><button className="ma-text-action" type="button" aria-label="Обновить статус" onClick={() => void refreshRun(run.id).catch(report)}><Glyph size={17}>↻</Glyph></button></div></div>
                 <div className="ma-run-timeline" aria-label="Этапы поиска">
                   {[['Запрос принят', 0], ['Поиск в Telegram', 1], ['Анализ вакансий', 2], ['Готово', 3]].map(([label, index]) => {
                     const step = Number(index);
@@ -615,29 +734,29 @@ export default function LiveMiniapp({ initData, csrfToken = '', onLogout }: { in
                     return <div className={`ma-run-step ${stepState}`} key={label}><span>{stepState === 'done' ? '✓' : step + 1}</span><b>{label}</b></div>;
                   })}
                 </div>
-                {isRunActive && <div className="ma-run-live-note"><span className="ma-pulse-dot"/> Обновляется автоматически каждые 5 секунд <button type="button" onClick={() => void cancelPremium()}>Отменить</button></div>}
+                {isRunActive && <div className="ma-run-live-note">Обновляется каждые 5 секунд <button type="button" onClick={() => void cancelPremium()}>Отменить</button></div>}
                 {run.error_reason && <div className="ma-run-error" role="alert"><Glyph size={18}>ⓘ</Glyph><div><strong>{run.status === 'completed_with_errors' ? 'Поиск завершён не полностью' : 'Не удалось выполнить поиск'}</strong><p>{premiumReasons[run.error_reason] ?? premiumReasons.premium_search_failed}</p></div></div>}
                 <div className="ma-run-metrics" aria-label="Статистика запуска">
                   {[["Просмотрено", runMetrics.scanned ?? 0], ["Найдено", runMetrics.found ?? 0], ["В анализе", runMetrics.pending ?? 0], ["Подтверждено", run.confirmed_count], ["Отклонено", runMetrics.rejected ?? 0], ["Ошибки", runMetrics.errors ?? 0]].map(([label, value]) => <div className="ma-run-metric" key={String(label)}><span>{label}</span><strong>{Number(value).toLocaleString('ru-RU')}</strong></div>)}
                 </div>
-                {run.source_states && Object.keys(run.source_states).length > 0 && <div className="ma-source-status"><span>ИСТОЧНИКИ</span>{Object.entries(run.source_states).map(([source, state]) => <div key={source}><i className={state.status === 'completed' ? 'is-ok' : state.status === 'failed' ? 'is-error' : ''}/><strong>{source === 'premium' ? 'Telegram Premium' : source}</strong><small>{state.reason ? premiumReasons[state.reason] ?? state.reason : state.status === 'completed' ? 'Завершён' : state.status === 'failed' ? 'Ошибка' : state.status === 'running' ? 'В работе' : state.status === 'queued' ? 'В очереди' : state.status === 'unavailable' ? 'Недоступен' : state.status}</small></div>)}</div>}
-              </section> : <section className="ma-run-empty"><span><Glyph size={22}>⌕</Glyph></span><div><strong>Запусков пока нет</strong><p>После старта здесь появится ход поиска и его результаты.</p></div></section>}
+                {run.source_states && Object.keys(run.source_states).length > 0 && <div className="ma-source-status"><span>Источники</span>{Object.entries(run.source_states).map(([source, state]) => <div key={source}><i className={state.status === 'completed' ? 'is-ok' : state.status === 'failed' ? 'is-error' : ''}/><strong>{source === 'premium' ? 'Telegram Premium' : source}</strong><small>{state.reason ? premiumReasons[state.reason] ?? state.reason : state.status === 'completed' ? 'Завершён' : state.status === 'failed' ? 'Ошибка' : state.status === 'running' ? 'В работе' : state.status === 'queued' ? 'В очереди' : state.status === 'unavailable' ? 'Недоступен' : state.status}</small></div>)}</div>}
+              </section> : <section className="ma-run-empty"><div><strong>Запусков пока нет</strong></div></section>}
 
-              {run && <section className="ma-run-history" aria-labelledby="ma-history-title"><div className="ma-run-history-heading"><div><span className="ma-overline">ИСТОРИЯ</span><h2 id="ma-history-title">Последние запуски</h2></div><button className="ma-text-action" type="button" onClick={() => void refreshRuns().catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
-                {runs.length ? <div className="ma-run-history-list">{runs.map(item => <button className={`ma-history-item ${item.id === run.id ? 'is-selected' : ''}`} type="button" key={item.id} aria-current={item.id === run.id ? 'true' : undefined} onClick={() => { setRun(item); void api.results(item.id).then(data => setResults(data.items)).catch(report); }}><span className={`ma-history-dot is-${item.status === 'completed' ? 'success' : item.status === 'failed' || item.status === 'completed_with_errors' ? 'error' : ['queued', 'running'].includes(item.status) ? 'active' : 'muted'}`}/><span className="ma-history-copy"><strong>{item.query || 'Поиск вакансий'}</strong><small>{runDate(item.created_at)} · {item.confirmed_count} подтверждено</small></span><span className="ma-history-label">{item.status === 'completed' ? 'Готово' : item.status === 'completed_with_errors' ? 'С ошибками' : item.status === 'failed' ? 'Ошибка' : item.status === 'cancelled' ? 'Отменён' : item.status === 'queued' ? 'В очереди' : item.status === 'running' ? 'В работе' : item.status}</span><Glyph size={16}>›</Glyph></button>)}</div> : <p className="ma-history-empty">История появится после первого запуска.</p>}
+              {run && <section className="ma-run-history" aria-labelledby="ma-history-title"><div className="ma-run-history-heading"><div><h2 id="ma-history-title">Последние запуски</h2></div><button className="ma-text-action" type="button" onClick={() => void refreshRuns().catch(report)}><Glyph size={16}>↻</Glyph><span>Обновить</span></button></div>
+                {runs.length ? <div className="ma-run-history-list">{runs.map(item => <button className={`ma-history-item ${item.id === run.id ? 'is-selected' : ''}`} type="button" key={item.id} aria-current={item.id === run.id ? 'true' : undefined} onClick={() => { if (selectedRunId.current === item.id) return; selectedRunId.current = item.id; resultsRequest.current += 1; setResults([]); setRun(item); }}><span className={`ma-history-dot is-${item.status === 'completed' ? 'success' : item.status === 'failed' || item.status === 'completed_with_errors' ? 'error' : ['queued', 'running'].includes(item.status) ? 'active' : 'muted'}`}/><span className="ma-history-copy"><strong>{item.query || 'Поиск вакансий'}</strong><small>{runDate(item.created_at)} · {item.confirmed_count} подтверждено</small></span><span className="ma-history-label">{item.status === 'completed' ? 'Готово' : item.status === 'completed_with_errors' ? 'С ошибками' : item.status === 'failed' ? 'Ошибка' : item.status === 'cancelled' ? 'Отменён' : item.status === 'queued' ? 'В очереди' : item.status === 'running' ? 'В работе' : item.status}</span><Glyph size={16}>›</Glyph></button>)}</div> : <p className="ma-history-empty">История появится после первого запуска.</p>}
               </section>}
 
-              {run && <section className="ma-premium-results-section"><div className="ma-section-heading ma-premium-results-heading"><div><span className="ma-overline">РЕЗУЛЬТАТЫ ЗАПУСКА</span><h2>Подтверждённые вакансии <span className="ma-heading-count">{results.length}</span></h2></div></div>{results.length > 0 ? <div className="ma-vacancy-grid ma-premium-results">{results.map(item => <VacancyCard key={item.id} item={item} premium/>)}</div> : <div className="ma-results-empty">{isRunActive ? 'Подтверждённые совпадения появятся здесь по мере обработки.' : 'В этом запуске нет подтверждённых вакансий.'}</div>}</section>}
+              {run && <section className="ma-premium-results-section"><div className="ma-section-heading ma-premium-results-heading"><div><h2>Подтверждённые вакансии <span className="ma-heading-count">{results.length}</span></h2></div></div>{results.length > 0 ? <div className="ma-vacancy-grid ma-premium-results">{results.map(item => <VacancyCard selected={selected?.vacancy_id === item.vacancy_id} busy={busy} onSelect={setSelected} onSave={toggleSaved} key={item.id} item={item} premium/>)}</div> : <div className="ma-results-empty">{isRunActive ? 'Подтверждённые совпадения появятся здесь по мере обработки.' : 'В этом запуске нет подтверждённых вакансий.'}</div>}</section>}
             </div>
-            <aside className="ma-premium-aside"><div className="ma-how-card"><span className="ma-how-icon"><Glyph>✦</Glyph></span><h3>Параметры прохода</h3><div className="ma-how-step"><b>7</b><p>Последних дней истории Telegram.</p></div><div className="ma-how-step"><b>50</b><p>Подтверждённых совпадений максимум.</p></div><div className="ma-how-step"><b>↻</b><p>Статус и счётчики обновляются автоматически во время работы.</p></div></div></aside>
+            <aside className="ma-premium-aside"><div className="ma-how-card"><h3>Ограничения поиска</h3><div className="ma-how-step"><b>7</b><p>дней истории Telegram</p></div><div className="ma-how-step"><b>50</b><p>вакансий максимум</p></div></div></aside>
           </div>
         </>}
       </div>
     </main>
-    <nav className="ma-mobile-nav" aria-label="Основные разделы">{navigation.map(item => <button key={item.id} type="button" className={screen === item.id ? 'active' : ''} onClick={() => openScreen(item.id)}><Glyph size={20}>{item.icon}</Glyph><span>{item.id === 'feed' ? 'Лента' : item.id === 'saved' ? 'Сохранено' : item.id === 'profiles' ? 'Профили' : 'Premium'}</span></button>)}</nav>
+    <nav className="ma-mobile-nav" aria-label="Основные разделы">{navigation.map(item => <button key={item.id} type="button" className={screen === item.id ? 'active' : ''} aria-current={screen === item.id ? 'page' : undefined} onClick={() => openScreen(item.id)}><Glyph size={20}>{item.icon}</Glyph><span>{item.id === 'feed' ? 'Лента' : item.id === 'saved' ? 'Сохранено' : item.id === 'profiles' ? 'Профили' : 'Premium'}</span></button>)}</nav>
   </div>
-    {editor && <div className="ma-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && me.profiles.length > 0) setEditor(null); }}><section className="ma-dialog ma-profile-dialog" role="dialog" aria-modal="true" aria-labelledby="ma-editor-title"><div className="ma-dialog-head"><div><span className="ma-overline">{me.profiles.length === 0 ? 'ШАГ 1 · ВАШ ПРОФИЛЬ' : 'НАСТРОЙКИ ПОИСКА'}</span><h2 id="ma-editor-title">{me.profiles.length === 0 ? 'Что вам подходит?' : editor.profile_id ? 'Изменить профиль' : 'Новый профиль'}</h2><p>Укажите роль, навыки и частоту уведомлений.</p></div>{me.profiles.length > 0 && <button type="button" className="ma-icon-button" aria-label="Закрыть" onClick={() => setEditor(null)}>×</button>}</div><div className="ma-dialog-body"><div className="ma-form-grid"><label className="ma-field ma-field-full">Название профиля<input value={editor.name} onChange={event => setEditor({ ...editor, name: event.target.value })} placeholder="Например, Go Backend" maxLength={80}/></label><label className="ma-field">Направление<select value={editor.direction_id} onChange={event => { setEditor({ ...editor, direction_id: event.target.value, role_id: '', stacks: [] }); setOpenMulti(null); }}>{editorDirections.map(direction => <option key={direction.id} value={direction.id}>{direction.label}</option>)}</select></label><label className="ma-field">{editor.direction_id === 'development' ? 'Вид разработки' : 'Роль'}<select value={editor.role_id} onChange={event => { setEditor({ ...editor, role_id: event.target.value, stacks: [] }); setOpenMulti(null); }}><option value="">Выбери роль</option>{editorDirections.find(direction => direction.id === editor.direction_id)?.roles.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}</select></label>{editor.role_id && <MultiSelect label={editor.direction_id === 'development' ? 'Язык разработки' : 'Стек'} options={stackOptions} selected={editor.stacks} onChange={stacks => setEditor({ ...editor, stacks })} open={openMulti === 'stacks'} onToggle={() => setOpenMulti(current => current === 'stacks' ? null : 'stacks')}/>}<MultiSelect label="Грейды" options={grades.map(grade => ({ value: grade.toLowerCase(), label: grade }))} selected={editor.grades} onChange={selectedGrades => setEditor({ ...editor, grades: selectedGrades })} open={openMulti === 'grades'} onToggle={() => setOpenMulti(current => current === 'grades' ? null : 'grades')}/><MultiSelect label="Формат работы" options={filterOptions.formats} selected={editor.formats} onChange={values => setEditor({ ...editor, formats: values })} open={openMulti === 'formats'} onToggle={() => setOpenMulti(current => current === 'formats' ? null : 'formats')}/><MultiSelect label="Регион" options={filterOptions.geography} selected={editor.geography} onChange={values => setEditor({ ...editor, geography: values })} open={openMulti === 'geography'} onToggle={() => setOpenMulti(current => current === 'geography' ? null : 'geography')}/><MultiSelect label="Язык вакансии" options={filterOptions.vacancyLanguages} selected={editor.vacancyLanguages} onChange={values => setEditor({ ...editor, vacancyLanguages: values })} open={openMulti === 'vacancyLanguages'} onToggle={() => setOpenMulti(current => current === 'vacancyLanguages' ? null : 'vacancyLanguages')}/><label className="ma-field">Уведомления<select value={editor.delivery} onChange={event => setEditor({ ...editor, delivery: event.target.value as Editor['delivery'] })}><option value="immediate">Сразу</option><option value="hourly">Раз в час</option><option value="manual">Только вручную</option></select></label><label className="ma-field ma-field-full">Ключевые навыки <small>через запятую · достаточно одного совпадения</small><input value={editor.skills} onChange={event => setEditor({ ...editor, skills: event.target.value })} placeholder={skillExamples[editor.role_id] ?? "Go, PostgreSQL, Kafka"}/></label><label className="ma-field ma-field-full">Слова-исключения <small>через запятую</small><input value={editor.excluded} onChange={event => setEditor({ ...editor, excluded: event.target.value })} placeholder="стажировка, офис"/></label></div></div><div className="ma-dialog-footer">{editor.profile_id && <button className="ma-delete-button" type="button" onClick={() => void deleteProfile()}>Удалить</button>}{me.profiles.length > 0 && <button className="ma-secondary-button" type="button" onClick={() => setEditor(null)}>Отмена</button>}<button className="ma-primary-button" type="button" disabled={busy} onClick={() => void saveProfile()}>{me.profiles.length === 0 ? 'Открыть вакансии →' : 'Сохранить профиль →'}</button></div></section></div>}
-    {selected && <div className="ma-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null); }}><section className="ma-dialog ma-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="ma-detail-title"><div className="ma-dialog-head"><div className="ma-detail-company"><div className="ma-company-icon ma-mint">{(selected.company || 'В')[0].toUpperCase()}</div><div><strong>{selected.company || 'Компания'}</strong><small>{formatDate(selected.published_at)}</small></div></div><button type="button" className="ma-icon-button" aria-label="Закрыть" onClick={() => setSelected(null)}>×</button></div><div className="ma-dialog-body"><span className="ma-overline">ПОДТВЕРЖДЁННАЯ ВАКАНСИЯ</span><h2 id="ma-detail-title">{selected.title}</h2><p className="ma-detail-salary">{selected.salary}</p><div className="ma-detail-facts">{selected.grade && <span>{selected.grade}</span>}{selected.format && <span>{selected.format}</span>}{selected.location && <span>{selected.location}</span>}</div><div className="ma-detail-divider"/><h3>О вакансии</h3><p className="ma-detail-summary">{selected.summary && selected.summary !== 'Не указано' ? selected.summary : 'Краткое описание не указано.'}</p><h3>Полный текст источника</h3><p className="ma-source-text">{sourceLoading ? 'Загружаем описание…' : sourceText || 'Полный текст недоступен. Проверьте источник вакансии.'}</p><h3>Навыки</h3><div className="ma-tags">{selected.tags.map(tag => <span key={tag}>{tag}</span>)}</div></div><div className="ma-dialog-footer"><button className="ma-secondary-button" type="button" onClick={() => void toggleSaved(selected, !!selected.id)}>{selected.saved ? 'Сохранено' : 'Сохранить'}</button>{selected.post_link.startsWith('https://') && <a className="ma-primary-button" href={selected.post_link} target="_blank" rel="noreferrer">Открыть источник ↗</a>}</div></section></div>}
-    {toast && <div className="ma-toast" role="status">✓ {toast}</div>}
+    <MotionPresence>{editor && <div className="ma-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && me.profiles.length > 0) setEditor(null); }}><section className="ma-dialog ma-profile-dialog" ref={editorRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ma-editor-title"><div className="ma-dialog-head"><div><h2 id="ma-editor-title" tabIndex={-1} data-initial-focus>{me.profiles.length === 0 ? 'Что вам подходит?' : editor.profile_id ? 'Изменить профиль' : 'Новый профиль'}</h2><p>Укажите роль, навыки и частоту уведомлений.</p></div>{me.profiles.length > 0 && <button type="button" className="ma-icon-button" aria-label="Закрыть" onClick={() => setEditor(null)}>×</button>}</div><div className="ma-dialog-body"><div className="ma-form-grid"><label className="ma-field ma-field-full">Название профиля<input value={editor.name} onChange={event => setEditor({ ...editor, name: event.target.value })} placeholder="Например, Go Backend" maxLength={80}/></label><label className="ma-field">Направление<select value={editor.direction_id} onChange={event => { setEditor({ ...editor, direction_id: event.target.value, role_id: '', stacks: [] }); setOpenMulti(null); }}>{editorDirections.map(direction => <option key={direction.id} value={direction.id}>{direction.label}</option>)}</select></label><label className="ma-field">{editor.direction_id === 'development' ? 'Вид разработки' : 'Роль'}<select value={editor.role_id} onChange={event => { setEditor({ ...editor, role_id: event.target.value, stacks: [] }); setOpenMulti(null); }}><option value="">Выберите роль</option>{editorDirections.find(direction => direction.id === editor.direction_id)?.roles.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}</select></label>{editor.role_id && <MultiSelect label={editor.direction_id === 'development' ? 'Язык разработки' : 'Стек'} options={stackOptions} selected={editor.stacks} onChange={stacks => setEditor({ ...editor, stacks })} open={openMulti === 'stacks'} onToggle={() => setOpenMulti(current => current === 'stacks' ? null : 'stacks')}/>}<MultiSelect label="Грейды" options={grades.map(grade => ({ value: grade.toLowerCase(), label: grade }))} selected={editor.grades} onChange={selectedGrades => setEditor({ ...editor, grades: selectedGrades })} open={openMulti === 'grades'} onToggle={() => setOpenMulti(current => current === 'grades' ? null : 'grades')}/><MultiSelect label="Формат работы" options={filterOptions.formats} selected={editor.formats} onChange={values => setEditor({ ...editor, formats: values })} open={openMulti === 'formats'} onToggle={() => setOpenMulti(current => current === 'formats' ? null : 'formats')}/><MultiSelect label="Регион" options={filterOptions.geography} selected={editor.geography} onChange={values => setEditor({ ...editor, geography: values })} open={openMulti === 'geography'} onToggle={() => setOpenMulti(current => current === 'geography' ? null : 'geography')}/><MultiSelect label="Язык вакансии" options={filterOptions.vacancyLanguages} selected={editor.vacancyLanguages} onChange={values => setEditor({ ...editor, vacancyLanguages: values })} open={openMulti === 'vacancyLanguages'} onToggle={() => setOpenMulti(current => current === 'vacancyLanguages' ? null : 'vacancyLanguages')}/><label className="ma-field">Уведомления<select value={editor.delivery} onChange={event => setEditor({ ...editor, delivery: event.target.value as Editor['delivery'] })}><option value="immediate">Сразу</option><option value="hourly">Раз в час</option><option value="manual">Только вручную</option></select></label><label className="ma-field ma-field-full">Ключевые навыки <small>через запятую · достаточно одного совпадения</small><input value={editor.skills} onChange={event => setEditor({ ...editor, skills: event.target.value })} placeholder={skillExamples[editor.role_id] ?? "Go, PostgreSQL, Kafka"}/></label><label className="ma-field ma-field-full">Слова-исключения <small>через запятую</small><input value={editor.excluded} onChange={event => setEditor({ ...editor, excluded: event.target.value })} placeholder="стажировка, офис"/></label></div></div><div className="ma-dialog-footer">{editor.profile_id && <button className="ma-delete-button" type="button" onClick={() => void deleteProfile()}>Удалить</button>}{me.profiles.length > 0 && <button className="ma-secondary-button" type="button" onClick={() => setEditor(null)}>Отмена</button>}<button className="ma-primary-button" type="button" disabled={busy} onClick={() => void saveProfile()}>{me.profiles.length === 0 ? 'Открыть вакансии →' : 'Сохранить профиль →'}</button></div></section></div>}</MotionPresence>
+    <MotionPresence>{selected && screen !== 'feed' && <div className="ma-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null); }}><section className="ma-dialog ma-detail-dialog" ref={vacancyDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ma-detail-title"><div className="ma-dialog-head ma-detail-dialog-close"><button type="button" className="ma-icon-button" aria-label="Закрыть" data-initial-focus onClick={closeDetails}>×</button></div><div className="ma-dialog-body ma-details-scroll" tabIndex={0} role="region" aria-label="Текст вакансии"><VacancyDescription item={selected} sourceText={sourceText} sourceLoading={sourceLoading} titleId="ma-detail-title"/></div><div className="ma-dialog-footer"><button className="ma-secondary-button" type="button" onClick={() => void toggleSaved(selected, !!selected.id)}>{selected.saved ? 'Сохранено' : 'Сохранить'}</button>{selected.post_link.startsWith('https://') && <a className="ma-primary-button" href={selected.post_link} target="_blank" rel="noreferrer">Открыть источник</a>}</div></section></div>}</MotionPresence>
+    <MotionPresence>{toast && <div className="ma-toast" role="status">✓ {toast}</div>}</MotionPresence>
   </div>;
 }
