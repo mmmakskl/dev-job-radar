@@ -9,10 +9,11 @@ import fcntl
 import os
 import re
 import tempfile
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from zoneinfo import ZoneInfo
 
 from tg_vacancy_bot.admin.settings import admin_directory
@@ -234,7 +235,7 @@ class TelemetryStore:
             'group_candidate_separate': 'group_candidates_separate',
             'manual_ungroup': 'manual_ungroups',
         }
-        for item in self._read_jsonl(self.metrics_path):
+        for item in self._iter_jsonl(self.metrics_path):
             try:
                 occurred = datetime.fromisoformat(
                     str(item['at']).replace('Z', '+00:00')
@@ -414,7 +415,7 @@ class TelemetryStore:
     def latest_metric_at(self, event: str) -> datetime | None:
         """Return the latest valid timestamp for an aggregate metric event."""
         latest: datetime | None = None
-        for item in self._read_jsonl(self.metrics_path):
+        for item in self._iter_jsonl(self.metrics_path):
             if item.get('event') != event:
                 continue
             try:
@@ -432,7 +433,7 @@ class TelemetryStore:
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=seconds)
         safe_component = self._component(component)
         count = 0
-        for item in self._read_jsonl(self.metrics_path):
+        for item in self._iter_jsonl(self.metrics_path):
             if item.get('event') != event or item.get('component') != safe_component:
                 continue
             try:
@@ -479,14 +480,13 @@ class TelemetryStore:
     def _read_jsonl(
         self, path: Path, max_lines: int | None = None
     ) -> list[dict[str, Any]]:
-        if not path.exists():
-            return []
+        if max_lines is None:
+            return list(self._iter_jsonl(path))
         try:
-            lines = path.read_text(encoding='utf-8').splitlines()
+            with path.open(encoding='utf-8') as source:
+                lines = deque(source, maxlen=max_lines)
         except OSError:
             return []
-        if max_lines is not None:
-            lines = lines[-max_lines:]
         result: list[dict[str, Any]] = []
         for line in lines:
             try:
@@ -496,6 +496,19 @@ class TelemetryStore:
             if isinstance(item, dict):
                 result.append(item)
         return result
+
+    def _iter_jsonl(self, path: Path) -> Iterator[dict[str, Any]]:
+        try:
+            with path.open(encoding='utf-8') as source:
+                for line in source:
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(item, dict):
+                        yield item
+        except OSError:
+            return
 
     def _read_errors(self) -> list[dict[str, Any]]:
         if not self.errors_path.exists():
@@ -509,21 +522,46 @@ class TelemetryStore:
     def _prune_jsonl(self, path: Path, days: int) -> int:
         with self._state_lock(path.name):
             cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-            entries = self._read_jsonl(path)
-            kept: list[dict[str, Any]] = []
-            for entry in entries:
-                try:
-                    occurred = datetime.fromisoformat(
-                        str(entry['at']).replace('Z', '+00:00')
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if occurred >= cutoff:
-                    kept.append(entry)
-            removed = len(entries) - len(kept)
-            if removed:
-                self._save_jsonl(path, kept)
-            return removed
+            if not path.exists():
+                return 0
+            descriptor, temporary_name = tempfile.mkstemp(
+                dir=self.directory, prefix=f'.{path.name}.', text=True
+            )
+            temporary_path = Path(temporary_name)
+            removed = 0
+            try:
+                with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+                    with path.open('r', encoding='utf-8') as source:
+                        for line in source:
+                            try:
+                                entry = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(entry, dict):
+                                continue
+                            try:
+                                occurred = datetime.fromisoformat(
+                                    str(entry['at']).replace('Z', '+00:00')
+                                )
+                                keep = occurred >= cutoff
+                            except (KeyError, TypeError, ValueError):
+                                keep = False
+                            if not keep:
+                                removed += 1
+                                continue
+                            output.write(
+                                json.dumps(
+                                    _redact(entry),
+                                    ensure_ascii=False,
+                                    separators=(',', ':'),
+                                )
+                                + '\n'
+                            )
+                if removed:
+                    os.replace(temporary_path, path)
+                return removed
+            finally:
+                temporary_path.unlink(missing_ok=True)
 
     def _prune_errors(self, days: int) -> int:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
