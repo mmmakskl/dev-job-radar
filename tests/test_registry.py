@@ -96,6 +96,126 @@ def test_shared_analysis_current_profile_versions_and_owner_isolation(tmp_path):
         )
 
 
+def test_current_profile_matching_scopes_progress_to_compatible_role(tmp_path):
+    registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
+    active = registry.candidates.create_profile(
+        1,
+        name='Go backend',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+        preferences={'profile_contract': 'catalog-v3'},
+    )
+    empty_scope = registry.candidates.create_profile(
+        2,
+        name='Recruiter',
+        direction_id='hr_recruiting',
+        specialization_id='recruiting',
+        role_id='it_recruiter',
+        preferences={'profile_contract': 'catalog-v3'},
+    )
+    own = decision()
+    foreign_role = replace(
+        decision('React'),
+        classifications=(
+            {
+                'direction_id': 'development',
+                'specialization_id': 'frontend',
+                'role_id': 'frontend_developer',
+                'confidence': 95,
+            },
+        ),
+    )
+    foreign_direction = replace(
+        decision('API'),
+        classifications=(
+            {
+                'direction_id': 'qa',
+                'specialization_id': 'qa_engineer',
+                'role_id': 'qa_engineer',
+                'confidence': 95,
+            },
+        ),
+    )
+    for vacancy_id, value in (
+        ('own', own),
+        ('foreign-role', foreign_role),
+        ('foreign-direction', foreign_direction),
+    ):
+        registry.ingest(
+            vacancy_id=vacancy_id,
+            post_link=f'https://t.me/jobs/{vacancy_id}',
+            decision=value,
+            raw_text='Vacancy source',
+        )
+
+    matches = registry.list_personal_matches(1)
+
+    assert [match.vacancy_id for match in matches] == ['own']
+    assert registry.personal_matching_progress(active) == (1, 1)
+    assert registry.personal_matching_complete(1, active.profile_id, active.version)
+    assert registry.list_personal_matches(2) == []
+    assert registry.personal_matching_progress(empty_scope) == (0, 0)
+    assert registry.personal_matching_complete(
+        2, empty_scope.profile_id, empty_scope.version
+    )
+    with registry._connect() as connection:
+        cached_ids = [
+            row['vacancy_id']
+            for row in connection.execute(
+                '''SELECT v.vacancy_id FROM registry_profile_matches m
+                JOIN registry_analyses a ON a.analysis_id=m.analysis_id
+                JOIN registry_vacancies v ON v.latest_analysis_id=a.analysis_id
+                WHERE m.profile_id=? AND m.profile_version=?''',
+                (active.profile_id, active.version),
+            )
+        ]
+    assert cached_ids == ['own']
+
+
+def test_matching_scope_keeps_low_confidence_compatible_classification(tmp_path):
+    registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
+    active = registry.candidates.create_profile(
+        1,
+        name='Go backend',
+        direction_id='development',
+        specialization_id='backend',
+        role_id='backend_developer',
+        preferences={'profile_contract': 'catalog-v3'},
+    )
+    uncertain = replace(
+        decision(),
+        classifications=(
+            {
+                'direction_id': 'development',
+                'specialization_id': 'backend',
+                'role_id': 'backend_developer',
+                'confidence': 80,
+            },
+            {
+                'direction_id': 'development',
+                'specialization_id': 'frontend',
+                'role_id': 'frontend_developer',
+                'confidence': 95,
+            },
+        ),
+    )
+    registry.ingest(
+        vacancy_id='uncertain',
+        post_link='https://t.me/jobs/uncertain',
+        decision=uncertain,
+        raw_text='Vacancy source',
+    )
+
+    assert registry.list_personal_matches(1) == []
+    assert registry.personal_matching_progress(active) == (1, 1)
+    with registry._connect() as connection:
+        row = connection.execute(
+            'SELECT status,reason_code FROM registry_profile_matches'
+        ).fetchone()
+    assert tuple(row) == ('review', 'classification_uncertain')
+
+
 def test_warm_personal_match_lookup_uses_bounded_sqlite_connections(tmp_path):
     registry = VacancyRegistry(str(tmp_path / 'candidate.db'))
     profile(registry)
